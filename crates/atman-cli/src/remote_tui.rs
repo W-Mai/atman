@@ -1146,6 +1146,7 @@ async fn control(
     }: RemoteControl,
 ) {
     let mut resize_channels: HashMap<String, watch::Sender<(u16, u16)>> = HashMap::new();
+    let preview_tokens: PreviewTokenCache = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
     while let Some(request) = incoming.recv().await {
         if request.ticket.binding != binding {
             continue;
@@ -1771,6 +1772,27 @@ async fn control(
                 let ticket = request.ticket;
                 tokio::spawn(async move {
                     let result = submit(&client, &flow, &ticket, submission).await;
+                    let _ = replies.send(TuiCommand::SubmissionResult {
+                        result: result.map_err(|error| format!("{error:#}")),
+                    });
+                });
+            }
+            TuiControl::PreviewInteract(interaction) => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let client = clients.borrow().clone();
+                let flow = flow.clone();
+                let ticket = request.ticket;
+                let preview_tokens = preview_tokens.clone();
+                let refresh = refresh.clone();
+                tokio::spawn(async move {
+                    let result =
+                        preview_interact(&client, &flow, &ticket, *interaction, &preview_tokens)
+                            .await;
+                    if result.is_ok() {
+                        let _ = refresh.try_send(());
+                    }
                     let _ = replies.send(TuiCommand::SubmissionResult {
                         result: result.map_err(|error| format!("{error:#}")),
                     });
@@ -2876,6 +2898,161 @@ pub(crate) async fn open_flow(
     })
 }
 
+type PreviewTokenCache = Arc<tokio::sync::Mutex<HashMap<(String, String, String, String), String>>>;
+
+async fn fetch_preview_token(
+    client: &HttpClient,
+    flow: &FlowAddress,
+    project_id: &str,
+    topic_id: &str,
+    block_id: &str,
+    cache_key: &(String, String, String, String),
+    tokens: &PreviewTokenCache,
+) -> Result<String> {
+    let response = client
+        .preview_block(atman_proto::preview_artifact::ReadFlowPreviewBlock {
+            flow: flow.clone(),
+            project_id: project_id.to_owned(),
+            topic_id: topic_id.to_owned(),
+            block_id: block_id.to_owned(),
+        })
+        .await?;
+    let token = response
+        .interaction_token
+        .context("Preview block does not expose interactive controls")?;
+    let mut guard = tokens.lock().await;
+    if guard.len() >= 256 {
+        guard.clear();
+    }
+    guard.insert(cache_key.clone(), token.clone());
+    Ok(token)
+}
+
+fn is_preview_token_error(error: &atman_client::ClientError) -> bool {
+    if !matches!(error, atman_client::ClientError::Rpc(_)) {
+        return false;
+    }
+    let message = error.to_string().to_ascii_lowercase();
+    message.contains("capability token") || message.contains("interaction_token")
+}
+
+async fn preview_interact(
+    client: &HttpClient,
+    flow: &FlowAddress,
+    ticket: &atman_tui::control::ControlTicket,
+    interaction: atman_tui::TuiPreviewInteraction,
+    tokens: &PreviewTokenCache,
+) -> Result<()> {
+    let store_ids = interaction
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .zip(
+            interaction
+                .block_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        );
+    let supports_preview_rpc = if store_ids.is_some() {
+        client
+            .has_method(atman_proto::methods::Method::FlowPreviewBlock)
+            .await?
+            && client
+                .has_method(atman_proto::methods::Method::FlowPreviewInteract)
+                .await?
+    } else {
+        false
+    };
+
+    if !supports_preview_rpc {
+        return submit(client, flow, ticket, interaction.to_legacy_submission()).await;
+    }
+
+    let (project_id, block_id) = store_ids.expect("checked above");
+    let generation = client.host_generation().unwrap_or_default().to_owned();
+    let cache_key = (
+        generation,
+        project_id.to_owned(),
+        interaction.topic_id.clone(),
+        block_id.to_owned(),
+    );
+    let cached = { tokens.lock().await.get(&cache_key).cloned() };
+    let used_cached = cached.is_some();
+    let token = match cached {
+        Some(token) => token,
+        None => {
+            fetch_preview_token(
+                client,
+                flow,
+                project_id,
+                &interaction.topic_id,
+                block_id,
+                &cache_key,
+                tokens,
+            )
+            .await?
+        }
+    };
+
+    let make_request = |interaction_token: String| {
+        atman_proto::preview_artifact::InteractFlowPreviewBlock {
+            flow: flow.clone(),
+            project_id: project_id.to_owned(),
+            topic_id: interaction.topic_id.clone(),
+            block_id: block_id.to_owned(),
+            interaction_token,
+            request_id: ticket.request_id,
+            action: interaction.action.clone(),
+            payload: interaction.payload.clone(),
+        }
+    };
+
+    let result = client.preview_interact(make_request(token)).await;
+    let final_result = match result {
+        Ok(resp) => Ok(resp),
+        Err(error) if used_cached && is_preview_token_error(&error) => {
+            tokens.lock().await.remove(&cache_key);
+            let fresh = fetch_preview_token(
+                client,
+                flow,
+                project_id,
+                &interaction.topic_id,
+                block_id,
+                &cache_key,
+                tokens,
+            )
+            .await?;
+            client.preview_interact(make_request(fresh)).await
+        }
+        Err(error) => Err(error),
+    };
+
+    match final_result {
+        Ok(_) => Ok(()),
+        Err(error) if error.is_unknown_outcome() => {
+            let derived = atman_runtime::preview_store::derive_preview_interaction_request_id(
+                flow.session_id.0,
+                flow.instance_id,
+                block_id,
+                ticket.request_id,
+            );
+            let observed = client
+                .input_status(InputStatusRequest {
+                    flow: flow.clone(),
+                    request_id: derived,
+                })
+                .await;
+            if observed.is_ok_and(|result| result.observation.is_some()) {
+                return Ok(());
+            }
+            Err(error).context("Could not confirm preview interaction")
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 async fn submit(
     client: &HttpClient,
     flow: &FlowAddress,
@@ -2992,4 +3169,300 @@ async fn cancel(client: &HttpClient, flow: &FlowAddress, request_id: Uuid) -> Re
         })
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod preview_interact_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use atman_proto::{
+        JsonRpcError, JsonRpcRequest, JsonRpcResponse,
+        capabilities::{CapabilitiesResponse, PROTOCOL_REVISION, SCHEMA_REVISION},
+        methods::Method,
+        preview_artifact::{FlowPreviewBlockResponse, FlowPreviewInteractResponse, PreviewBlockDto},
+        responses::SubmitFlowResponse,
+    };
+    use atman_runtime::{
+        flow_store::{
+            FlowRef, branches::HistoryHead, source_capture::ConversationBranchId,
+        },
+        preview_store::PreviewInteractionDelivery,
+    };
+    use axum::{Json, Router, routing::post};
+    use serde_json::json;
+
+    #[derive(Default)]
+    struct MockState {
+        preview_block_calls: AtomicUsize,
+        preview_interact_calls: AtomicUsize,
+        submit_calls: AtomicUsize,
+        expire_first_token: std::sync::atomic::AtomicBool,
+        reject_token_field: std::sync::atomic::AtomicBool,
+        advertise_preview: bool,
+        last_submit_text: tokio::sync::Mutex<Option<String>>,
+        last_interact_req_id: tokio::sync::Mutex<Option<Uuid>>,
+    }
+
+    async fn spawn_mock_rpc(state: Arc<MockState>) -> (String, tokio::task::JoinHandle<()>) {
+        let app = Router::new().route(
+            "/rpc",
+            post(
+                move |Json(req): Json<JsonRpcRequest>| {
+                    let state = state.clone();
+                    async move {
+                        let resp = match req.method.as_str() {
+                            "capabilities" => {
+                                let mut methods = std::collections::BTreeMap::new();
+                                methods.insert(
+                                    Method::FlowSubmit.name().to_owned(),
+                                    Method::FlowSubmit.capability(),
+                                );
+                                methods.insert(
+                                    Method::FlowNudge.name().to_owned(),
+                                    Method::FlowNudge.capability(),
+                                );
+                                if state.advertise_preview {
+                                    methods.insert(
+                                        Method::FlowPreviewBlock.name().to_owned(),
+                                        Method::FlowPreviewBlock.capability(),
+                                    );
+                                    methods.insert(
+                                        Method::FlowPreviewInteract.name().to_owned(),
+                                        Method::FlowPreviewInteract.capability(),
+                                    );
+                                }
+                                JsonRpcResponse::ok(
+                                    req.id,
+                                    serde_json::to_value(CapabilitiesResponse {
+                                        protocol_revision: PROTOCOL_REVISION,
+                                        schema_revision: SCHEMA_REVISION,
+                                        host_generation: "gen-mock".into(),
+                                        methods,
+                                    })
+                                    .unwrap(),
+                                )
+                            }
+                            "flow.preview_block" => {
+                                let n = state.preview_block_calls.fetch_add(1, Ordering::SeqCst) + 1;
+                                let parsed: atman_proto::preview_artifact::ReadFlowPreviewBlock =
+                                    serde_json::from_value(req.params.unwrap()).unwrap();
+                                JsonRpcResponse::ok(
+                                    req.id,
+                                    serde_json::to_value(FlowPreviewBlockResponse {
+                                        flow: parsed.flow,
+                                        project_id: parsed.project_id,
+                                        project_name: "demo".into(),
+                                        topic_id: parsed.topic_id,
+                                        topic_title: "Demo".into(),
+                                        block: PreviewBlockDto {
+                                            id: parsed.block_id,
+                                            created_at: "2026-12-18T00:00:00Z".into(),
+                                            kind: "markdown".into(),
+                                            payload: json!({}),
+                                        },
+                                        interaction_token: Some(format!("tok-{n}")),
+                                    })
+                                    .unwrap(),
+                                )
+                            }
+                            "flow.preview_interact" => {
+                                state.preview_interact_calls.fetch_add(1, Ordering::SeqCst);
+                                let parsed: atman_proto::preview_artifact::InteractFlowPreviewBlock =
+                                    serde_json::from_value(req.params.unwrap()).unwrap();
+                                if state.reject_token_field.load(Ordering::SeqCst) {
+                                    JsonRpcResponse::err(
+                                        req.id,
+                                        JsonRpcError::invalid_params("Field 'token' is required"),
+                                    )
+                                } else if state.expire_first_token.load(Ordering::SeqCst)
+                                    && parsed.interaction_token == "tok-1"
+                                {
+                                    JsonRpcResponse::err(
+                                        req.id,
+                                        JsonRpcError::application(
+                                            "Preview capability token expired; reload the preview block",
+                                        ),
+                                    )
+                                } else {
+                                    *state.last_interact_req_id.lock().await =
+                                        Some(parsed.request_id);
+                                    JsonRpcResponse::ok(
+                                        req.id,
+                                        serde_json::to_value(FlowPreviewInteractResponse {
+                                            flow: parsed.flow,
+                                            request_id: parsed.request_id,
+                                            accepted: true,
+                                            delivery: "next_turn".into(),
+                                            message_id: Uuid::now_v7(),
+                                        })
+                                        .unwrap(),
+                                    )
+                                }
+                            }
+                            "flow.submit" | "flow.nudge" => {
+                                state.submit_calls.fetch_add(1, Ordering::SeqCst);
+                                let parsed: SubmitFlowRequest =
+                                    serde_json::from_value(req.params.unwrap()).unwrap();
+                                *state.last_submit_text.lock().await = Some(parsed.user.text);
+                                JsonRpcResponse::ok(
+                                    req.id,
+                                    serde_json::to_value(SubmitFlowResponse {
+                                        flow: parsed.flow.clone(),
+                                        request_id: parsed.request_id,
+                                        acceptance: atman_proto::responses::FlowAcceptance {
+                                            message_id: Uuid::now_v7(),
+                                            receipt: FlowCursor {
+                                                journal_id: parsed.flow.instance_id,
+                                                sequence: 1,
+                                                digest: "0".repeat(64),
+                                            },
+                                            disposition: atman_proto::responses::InputDisposition::Pending,
+                                        },
+                                    })
+                                    .unwrap(),
+                                )
+                            }
+                            other => JsonRpcResponse::err(
+                                req.id,
+                                JsonRpcError::method_not_found(other),
+                            ),
+                        };
+                        Json(resp)
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), task)
+    }
+
+    fn test_ticket(flow: &FlowAddress) -> atman_tui::control::ControlTicket {
+        let flow_ref = FlowRef {
+            session_id: flow.session_id.0.into(),
+            instance_id: atman_rt::FlowInstanceId(flow.instance_id.into()),
+        };
+        atman_tui::control::ControlTicket {
+            binding: ViewBinding {
+                view_id: Uuid::now_v7(),
+                revision: 1,
+                flow: flow_ref.into(),
+            },
+            request_id: Uuid::now_v7(),
+            history_head: Some(HistoryHead {
+                branch: ConversationBranchId::random(),
+                version: 1.into(),
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_preview_interact_uses_rpc_caches_token_refreshes_on_expiry_and_falls_back() {
+        let flow = FlowAddress {
+            session_id: SessionId(Uuid::now_v7()),
+            instance_id: Uuid::now_v7(),
+        };
+
+        // 1. Modern daemon: fetches token, reuses cache, refreshes once on expiry, and falls back when IDs are absent.
+        let modern_state = Arc::new(MockState {
+            advertise_preview: true,
+            ..Default::default()
+        });
+        let (endpoint, server) = spawn_mock_rpc(modern_state.clone()).await;
+        let client = HttpClient::new(&endpoint, "tok").unwrap();
+        let tokens: PreviewTokenCache = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+
+        let interaction = atman_tui::TuiPreviewInteraction {
+            project_id: Some("proj_1".into()),
+            topic_id: "demo".into(),
+            block_id: Some("blk_1".into()),
+            title: "Demo".into(),
+            action: "ping".into(),
+            delivery: PreviewInteractionDelivery::NextTurn,
+            payload: json!({ "v": 1 }),
+        };
+
+        let t1 = test_ticket(&flow);
+        preview_interact(&client, &flow, &t1, interaction.clone(), &tokens)
+            .await
+            .unwrap();
+        assert_eq!(modern_state.preview_block_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            modern_state.preview_interact_calls.load(Ordering::SeqCst),
+            1
+        );
+        assert_eq!(*modern_state.last_interact_req_id.lock().await, Some(t1.request_id));
+
+        // Second call reuses cached token without hitting preview_block again.
+        let t2 = test_ticket(&flow);
+        preview_interact(&client, &flow, &t2, interaction.clone(), &tokens)
+            .await
+            .unwrap();
+        assert_eq!(modern_state.preview_block_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            modern_state.preview_interact_calls.load(Ordering::SeqCst),
+            2
+        );
+
+        // Expire tok-1: cached call fails once with token error, refreshes to tok-2, and retries with same request_id.
+        modern_state.expire_first_token.store(true, Ordering::SeqCst);
+        let t3 = test_ticket(&flow);
+        preview_interact(&client, &flow, &t3, interaction.clone(), &tokens)
+            .await
+            .unwrap();
+        assert_eq!(modern_state.preview_block_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            modern_state.preview_interact_calls.load(Ordering::SeqCst),
+            4
+        );
+        assert_eq!(*modern_state.last_interact_req_id.lock().await, Some(t3.request_id));
+
+        // Field validation error mentioning "token" must NOT trigger capability token refresh/retry.
+        modern_state.reject_token_field.store(true, Ordering::SeqCst);
+        let t3b = test_ticket(&flow);
+        let err = preview_interact(&client, &flow, &t3b, interaction.clone(), &tokens)
+            .await
+            .expect_err("field validation error must fail without retry");
+        assert!(err.to_string().contains("Field 'token' is required"));
+        assert_eq!(modern_state.preview_block_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            modern_state.preview_interact_calls.load(Ordering::SeqCst),
+            5
+        );
+        modern_state.reject_token_field.store(false, Ordering::SeqCst);
+
+        // Missing block_id gracefully falls back to legacy submit.
+        let mut no_ids = interaction.clone();
+        no_ids.block_id = None;
+        let t4 = test_ticket(&flow);
+        preview_interact(&client, &flow, &t4, no_ids, &tokens)
+            .await
+            .unwrap();
+        assert_eq!(modern_state.submit_calls.load(Ordering::SeqCst), 1);
+        server.abort();
+
+        // 2. Older daemon without flow.preview_interact falls back to legacy submit.
+        let legacy_state = Arc::new(MockState {
+            advertise_preview: false,
+            ..Default::default()
+        });
+        let (legacy_endpoint, legacy_server) = spawn_mock_rpc(legacy_state.clone()).await;
+        let legacy_client = HttpClient::new(&legacy_endpoint, "tok").unwrap();
+        let legacy_tokens: PreviewTokenCache = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+        let t5 = test_ticket(&flow);
+        preview_interact(&legacy_client, &flow, &t5, interaction, &legacy_tokens)
+            .await
+            .unwrap();
+        assert_eq!(legacy_state.preview_block_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(legacy_state.preview_interact_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(legacy_state.submit_calls.load(Ordering::SeqCst), 1);
+        let text = legacy_state.last_submit_text.lock().await.clone().unwrap();
+        assert!(text.contains("\"type\":\"preview_interaction\""));
+        assert!(text.contains("\"action\":\"ping\""));
+        legacy_server.abort();
+    }
 }

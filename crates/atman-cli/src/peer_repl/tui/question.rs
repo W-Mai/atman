@@ -78,6 +78,7 @@ pub(super) fn handles(command: &TuiControl) -> bool {
         command,
         TuiControl::Question(_)
             | TuiControl::Submit(_)
+            | TuiControl::PreviewInteract(_)
             | TuiControl::SwitchModel { .. }
             | TuiControl::SetInputPreference(_)
             | TuiControl::RefreshInputPreferences
@@ -350,6 +351,9 @@ pub(super) async fn dispatch(
                 })
             }))
         }
+        TuiControl::PreviewInteract(_) => Ok(reply(TuiCommand::SubmissionResult {
+            result: Err("Preview interactions are unavailable in Quick Ask".into()),
+        })),
         TuiControl::Question(Command::SwitchModel {
             request_id,
             model,

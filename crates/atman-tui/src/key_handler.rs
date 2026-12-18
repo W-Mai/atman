@@ -1720,7 +1720,8 @@ fn visible_inline_controls(app: &AppState) -> Vec<(usize, String)> {
         .iter()
         .filter(|r| {
             r.path_key
-                .starts_with(crate::output::INLINE_WIDGET_REGION_PREFIX)
+                .strip_prefix(crate::output::INLINE_WIDGET_REGION_PREFIX)
+                .is_some_and(|rest| !rest.starts_with("p:"))
         })
         .map(|r| (r.panel_item_index, r.path_key.clone()))
         .collect()
@@ -1728,12 +1729,19 @@ fn visible_inline_controls(app: &AppState) -> Vec<(usize, String)> {
 
 fn focus_first_inline_widget(app: &mut AppState) -> bool {
     let controls = visible_inline_controls(app);
-    // Prefer the first control of the newest (bottom-most) visible InteractiveCard so pressing Alt+I
-    // lands directly on the latest widget the agent pushed.
+    // Prefer the first actionable control (quick button / field) of the newest (bottom-most)
+    // visible InteractiveCard so pressing Alt+I lands directly on an interactive control rather
+    // than the header `Form ↗` escape hatch, falling back to `OpenForm` only when no other
+    // inline controls exist on that card.
     let Some(last_item) = controls.last().map(|(idx, _)| *idx) else {
         return false;
     };
-    let target = controls.into_iter().find(|(idx, _)| *idx == last_item);
+    let open_form_key = crate::inline_widget::InlineControlAction::OpenForm.to_region_key();
+    let target = controls
+        .iter()
+        .find(|(idx, key)| *idx == last_item && key != &open_form_key)
+        .or_else(|| controls.iter().find(|(idx, _)| *idx == last_item))
+        .cloned();
     app.set_focused_inline_control(target);
     app.focused_inline_control.is_some()
 }
@@ -1831,6 +1839,21 @@ pub(crate) fn activate_inline_widget(
             }
             true
         }
+        InlineControlAction::SetNumber {
+            ctrl_idx,
+            field_idx,
+            step_idx,
+        } => {
+            if ui
+                .app
+                .inline_widgets
+                .set_number_step(&spec, ctrl_idx, field_idx, step_idx)
+            {
+                ui.app
+                    .touch_item(item_index, crate::flow_view::OutputMutation::Semantic);
+            }
+            true
+        }
         InlineControlAction::EditText {
             ctrl_idx,
             field_idx,
@@ -1862,25 +1885,29 @@ pub(crate) fn activate_inline_widget(
         }
         InlineControlAction::QuickSubmit { ctrl_idx }
         | InlineControlAction::SubmitForm { ctrl_idx } => {
+            let is_quick = matches!(action, InlineControlAction::QuickSubmit { .. });
             let Some(ctrl) = spec.controls.get(ctrl_idx) else {
                 return false;
             };
             let card_key = spec.card_key();
             if matches!(
-                ui.app
-                    .inline_widgets
-                    .card_state(&card_key)
-                    .and_then(|s| s.status.as_ref()),
+                ui.app.inline_widgets.control_status(&card_key, ctrl_idx),
                 Some(crate::inline_widget::InlineSubmitStatus::Sending { .. })
             ) {
+                return true;
+            }
+            if is_quick && ui.app.inline_widgets.is_debounced(&card_key, ctrl_idx) {
                 return true;
             }
             let payload = match ui.app.inline_widgets.build_payload(&spec, ctrl_idx) {
                 Ok(payload) => payload,
                 Err(error) => {
-                    ui.app
-                        .inline_widgets
-                        .mark_failed(card_key, ctrl.action.clone(), error);
+                    ui.app.inline_widgets.mark_failed(
+                        card_key,
+                        ctrl_idx,
+                        ctrl.action.clone(),
+                        error,
+                    );
                     ui.app
                         .touch_item(item_index, crate::flow_view::OutputMutation::Semantic);
                     return true;
@@ -1889,6 +1916,7 @@ pub(crate) fn activate_inline_widget(
             let Some(tx) = control_tx else {
                 ui.app.inline_widgets.mark_failed(
                     card_key,
+                    ctrl_idx,
                     ctrl.action.clone(),
                     "Session submission channel is unavailable".into(),
                 );
@@ -1896,27 +1924,33 @@ pub(crate) fn activate_inline_widget(
                     .touch_item(item_index, crate::flow_view::OutputMutation::Semantic);
                 return true;
             };
-            let submission = crate::form_modal::preview_controls::format_interaction_submission(
-                &spec.topic_id,
-                spec.block_id.as_deref(),
-                &spec.title,
-                ctrl,
+            let interaction = crate::TuiPreviewInteraction {
+                project_id: spec.project_id.clone(),
+                topic_id: spec.topic_id.clone(),
+                block_id: spec.block_id.clone(),
+                title: spec.title.clone(),
+                action: ctrl.action.clone(),
+                delivery: ctrl.delivery,
                 payload,
-            );
-            match tx.send_tracked(crate::TuiControl::Submit(submission)) {
+            };
+            match tx.send_tracked(crate::TuiControl::PreviewInteract(Box::new(interaction))) {
                 Ok(Some(ticket)) => {
-                    ui.app
-                        .inline_widgets
-                        .mark_sending(card_key, ctrl.action.clone(), ticket);
+                    ui.app.inline_widgets.mark_sending(
+                        card_key,
+                        ctrl_idx,
+                        ctrl.action.clone(),
+                        ticket,
+                    );
                 }
                 Ok(None) => {
                     ui.app
                         .inline_widgets
-                        .mark_sent(card_key, ctrl.action.clone());
+                        .mark_sent(card_key, ctrl_idx, ctrl.action.clone());
                 }
                 Err(_) => {
                     ui.app.inline_widgets.mark_failed(
                         card_key,
+                        ctrl_idx,
                         ctrl.action.clone(),
                         "Submission channel closed".into(),
                     );
@@ -4010,20 +4044,25 @@ mod tests {
         assert!(activate_inline_widget(&mut ui, 0, &submit_key, Some(&tx)));
 
         let bound = bound_rx.try_recv().unwrap();
-        let TuiControl::Submit(submission) = bound.command else {
-            panic!("expected TuiControl::Submit");
+        let TuiControl::PreviewInteract(interaction) = bound.command else {
+            panic!("expected TuiControl::PreviewInteract");
         };
-        assert!(submission.text.contains("\"action\":\"rollout\""));
-        assert!(submission.text.contains("\"canary\":true"));
+        assert_eq!(interaction.project_id.as_deref(), Some("p"));
+        assert_eq!(interaction.topic_id, "deploy");
+        assert_eq!(interaction.block_id.as_deref(), Some("b1"));
+        assert_eq!(interaction.title, "Deploy Controls");
+        assert_eq!(interaction.action, "rollout");
+        assert_eq!(
+            interaction.delivery,
+            atman_runtime::preview_store::PreviewInteractionDelivery::NextTurn
+        );
+        assert_eq!(interaction.payload, serde_json::json!({ "canary": true }));
         // Unsent composer draft & pending_submission remain completely untouched!
         assert_eq!(editor.buf(), "keep my unsent draft");
         assert!(ui.app.pending_submission.is_none());
         assert!(ui.app.inline_widgets.has_pending());
         assert!(matches!(
-            ui.app
-                .inline_widgets
-                .card_state(&card_key)
-                .and_then(|s| s.status.as_ref()),
+            ui.app.inline_widgets.control_status(&card_key, 0),
             Some(crate::inline_widget::InlineSubmitStatus::Sending { action }) if action == "rollout"
         ));
 
@@ -4042,10 +4081,7 @@ mod tests {
         assert!(!ui.app.inline_widgets.has_pending());
         assert_eq!(editor.buf(), "keep my unsent draft");
         assert!(matches!(
-            ui.app
-                .inline_widgets
-                .card_state(&card_key)
-                .and_then(|s| s.status.as_ref()),
+            ui.app.inline_widgets.control_status(&card_key, 0),
             Some(crate::inline_widget::InlineSubmitStatus::Sent { action }) if action == "rollout"
         ));
 
@@ -4059,5 +4095,268 @@ mod tests {
             Some(&tx),
         );
         assert!(input_has_focus(&ui));
+    }
+
+    #[test]
+    fn inline_widget_set_number_pip_activation_tab_skip_and_quick_debounce() {
+        let mut ui = UiState::new(AppState::new("session".into(), None));
+        let controls = atman_runtime::preview_store::parse_preview_controls(&serde_json::json!([
+            { "action": "ping", "label": "Ping v2" },
+            {
+                "action": "rate",
+                "label": "Submit Rating",
+                "fields": [
+                    { "name": "score", "kind": "number", "min": 1, "max": 5, "default": 1 }
+                ]
+            }
+        ]))
+        .unwrap();
+        let spec = crate::inline_widget::InteractiveCardSpec {
+            project_id: Some("p".into()),
+            topic_id: "demo".into(),
+            block_id: Some("b2".into()),
+            call_id: None,
+            title: "Demo".into(),
+            kind: "markdown".into(),
+            widgets: Vec::new(),
+            controls,
+        };
+        let card_key = spec.card_key();
+        ui.app.items.push(crate::app::OutputItem::InteractiveCard(
+            std::sync::Arc::new(spec.clone()),
+        ));
+        let (_, regions) = crate::output::render_item_with_regions(
+            &ui.app.items[0],
+            &crate::output::RenderCtx::empty(),
+            0,
+        );
+        // Discrete 1..=5 scale must emit 5 clickable pip regions.
+        let pip_regions: Vec<_> = regions
+            .iter()
+            .filter(|r| {
+                r.path_key
+                    .starts_with(&format!("{}p:", crate::output::INLINE_WIDGET_REGION_PREFIX))
+            })
+            .collect();
+        assert_eq!(pip_regions.len(), 5);
+        ui.app.last_node_regions = regions;
+
+        // Keyboard Tab cycle excludes SetNumber pips while keeping StepNumber (-/+) and other controls.
+        let tab_controls = visible_inline_controls(&ui.app);
+        assert!(
+            tab_controls
+                .iter()
+                .all(|(_, key)| !key.contains("__inline_widget__:p:"))
+        );
+        assert!(
+            tab_controls
+                .iter()
+                .any(|(_, key)| key == "__inline_widget__:n:1:0:dec")
+        );
+        assert!(
+            tab_controls
+                .iter()
+                .any(|(_, key)| key == "__inline_widget__:n:1:0:inc")
+        );
+
+        let (bound_tx, mut bound_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, _replies_rx) = crate::ControlSender::for_flow(
+            crate::control::ViewBinding {
+                view_id: uuid::Uuid::now_v7(),
+                revision: 1,
+                flow: crate::control::ViewAddress::Directory {
+                    host: std::sync::Arc::from("local"),
+                },
+            },
+            bound_tx,
+        );
+
+        // Clicking pip index 3 sets score straight to 4.
+        let pip_key = crate::inline_widget::InlineControlAction::SetNumber {
+            ctrl_idx: 1,
+            field_idx: 0,
+            step_idx: 3,
+        }
+        .to_region_key();
+        assert!(activate_inline_widget(&mut ui, 0, &pip_key, Some(&tx)));
+        let payload = ui.app.inline_widgets.build_payload(&spec, 1).unwrap();
+        assert_eq!(payload["score"], serde_json::json!(4));
+
+        // QuickSubmit sends once, settles, and immediately ignores an accidental double-click within 450ms.
+        let quick_key =
+            crate::inline_widget::InlineControlAction::QuickSubmit { ctrl_idx: 0 }.to_region_key();
+        assert!(activate_inline_widget(&mut ui, 0, &quick_key, Some(&tx)));
+        let bound_ping = bound_rx.try_recv().unwrap();
+        assert!(
+            ui.app
+                .inline_widget_submission_result(Some(&bound_ping.ticket), &Ok(()))
+        );
+        assert!(matches!(
+            ui.app.inline_widgets.control_status(&card_key, 0),
+            Some(crate::inline_widget::InlineSubmitStatus::Sent { action }) if action == "ping"
+        ));
+        // Rapid duplicate click within debounce window is ignored (no second envelope dispatched).
+        assert!(activate_inline_widget(&mut ui, 0, &quick_key, Some(&tx)));
+        assert!(bound_rx.try_recv().is_err());
+
+        // Independent form control (ctrl_idx = 1) is NOT blocked by quick button (ctrl_idx = 0) status or debounce.
+        let submit_key =
+            crate::inline_widget::InlineControlAction::SubmitForm { ctrl_idx: 1 }.to_region_key();
+        assert!(activate_inline_widget(&mut ui, 0, &submit_key, Some(&tx)));
+        let bound_rate = bound_rx.try_recv().unwrap();
+        let TuiControl::PreviewInteract(interaction) = bound_rate.command else {
+            panic!("expected TuiControl::PreviewInteract");
+        };
+        assert_eq!(interaction.action, "rate");
+        assert_eq!(interaction.payload, serde_json::json!({ "score": 4 }));
+        assert!(matches!(
+            ui.app.inline_widgets.control_status(&card_key, 1),
+            Some(crate::inline_widget::InlineSubmitStatus::Sending { action }) if action == "rate"
+        ));
+        // Quick button's Sent receipt stays cleanly intact alongside form's Sending receipt.
+        assert!(matches!(
+            ui.app.inline_widgets.control_status(&card_key, 0),
+            Some(crate::inline_widget::InlineSubmitStatus::Sent { action }) if action == "ping"
+        ));
+    }
+
+    #[test]
+    fn alt_i_focuses_first_actionable_control_before_open_form() {
+        let mut ui = UiState::new(AppState::new("session".into(), None));
+        let mut editor = InputEditor::default();
+        let mut interrupt = None;
+
+        // 1. Card with quick button + form field + Form ↗ lands on the quick button.
+        let quick_and_form = crate::inline_widget::InteractiveCardSpec {
+            project_id: Some("p".into()),
+            topic_id: "demo".into(),
+            block_id: Some("b_alt_i_1".into()),
+            call_id: None,
+            title: "Quick & Form".into(),
+            kind: "markdown".into(),
+            widgets: Vec::new(),
+            controls: atman_runtime::preview_store::parse_preview_controls(&serde_json::json!([
+                { "action": "ping", "label": "Ping" },
+                {
+                    "action": "apply",
+                    "label": "Apply",
+                    "fields": [{ "name": "ok", "kind": "confirm", "default": false }]
+                }
+            ]))
+            .unwrap(),
+        };
+        ui.app.items.push(crate::app::OutputItem::InteractiveCard(
+            std::sync::Arc::new(quick_and_form),
+        ));
+        let (_, regions) = crate::output::render_item_with_regions(
+            &ui.app.items[0],
+            &crate::output::RenderCtx::empty(),
+            0,
+        );
+        ui.app.last_node_regions = regions;
+        handle_key(
+            KeyAction::FocusInlineWidget,
+            &mut ui,
+            &mut editor,
+            &mut interrupt,
+            None,
+            None,
+        );
+        assert_eq!(
+            ui.app.focused_inline_control,
+            Some((
+                0,
+                crate::inline_widget::InlineControlAction::QuickSubmit { ctrl_idx: 0 }
+                    .to_region_key()
+            ))
+        );
+
+        // 2. Card with only a form field + Form ↗ lands on the field control, not OpenForm.
+        let form_only = crate::inline_widget::InteractiveCardSpec {
+            project_id: Some("p".into()),
+            topic_id: "demo".into(),
+            block_id: Some("b_alt_i_2".into()),
+            call_id: None,
+            title: "Form Only".into(),
+            kind: "markdown".into(),
+            widgets: Vec::new(),
+            controls: atman_runtime::preview_store::parse_preview_controls(&serde_json::json!([
+                {
+                    "action": "apply",
+                    "label": "Apply",
+                    "fields": [{ "name": "ok", "kind": "confirm", "default": false }]
+                }
+            ]))
+            .unwrap(),
+        };
+        ui.app.items.push(crate::app::OutputItem::InteractiveCard(
+            std::sync::Arc::new(form_only),
+        ));
+        let (_, regions2) = crate::output::render_item_with_regions(
+            &ui.app.items[1],
+            &crate::output::RenderCtx::empty(),
+            1,
+        );
+        ui.app.last_node_regions = regions2;
+        ui.app.set_focused_inline_control(None);
+        handle_key(
+            KeyAction::FocusInlineWidget,
+            &mut ui,
+            &mut editor,
+            &mut interrupt,
+            None,
+            None,
+        );
+        assert_eq!(
+            ui.app.focused_inline_control,
+            Some((
+                1,
+                crate::inline_widget::InlineControlAction::ToggleConfirm {
+                    ctrl_idx: 0,
+                    field_idx: 0
+                }
+                .to_region_key()
+            ))
+        );
+
+        // 3. Card whose only inline region is Form ↗ (mermaid node_click) falls back to OpenForm.
+        let open_form_only = crate::inline_widget::InteractiveCardSpec {
+            project_id: Some("p".into()),
+            topic_id: "diagram".into(),
+            block_id: Some("b_alt_i_3".into()),
+            call_id: None,
+            title: "Flowchart".into(),
+            kind: "mermaid".into(),
+            widgets: Vec::new(),
+            controls: atman_runtime::preview_store::parse_preview_controls(&serde_json::json!([
+                { "action": "node_click", "label": "Inspect Node" }
+            ]))
+            .unwrap(),
+        };
+        ui.app.items.push(crate::app::OutputItem::InteractiveCard(
+            std::sync::Arc::new(open_form_only),
+        ));
+        let (_, regions3) = crate::output::render_item_with_regions(
+            &ui.app.items[2],
+            &crate::output::RenderCtx::empty(),
+            2,
+        );
+        ui.app.last_node_regions = regions3;
+        ui.app.set_focused_inline_control(None);
+        handle_key(
+            KeyAction::FocusInlineWidget,
+            &mut ui,
+            &mut editor,
+            &mut interrupt,
+            None,
+            None,
+        );
+        assert_eq!(
+            ui.app.focused_inline_control,
+            Some((
+                2,
+                crate::inline_widget::InlineControlAction::OpenForm.to_region_key()
+            ))
+        );
     }
 }

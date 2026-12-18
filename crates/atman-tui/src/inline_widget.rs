@@ -12,6 +12,7 @@ use serde_json::{Map, Value};
 use crate::control::ControlTicket;
 
 pub const INLINE_WIDGET_REGION_PREFIX: &str = "__inline_widget__:";
+pub const QUICK_SUBMIT_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(450);
 
 #[derive(Default)]
 struct RenderSnapshot {
@@ -136,6 +137,11 @@ pub enum InlineControlAction {
         field_idx: usize,
         delta_sign: i8,
     },
+    SetNumber {
+        ctrl_idx: usize,
+        field_idx: usize,
+        step_idx: usize,
+    },
     EditText {
         ctrl_idx: usize,
         field_idx: usize,
@@ -173,6 +179,11 @@ impl InlineControlAction {
                 let dir = if delta_sign < 0 { "dec" } else { "inc" };
                 format!("{INLINE_WIDGET_REGION_PREFIX}n:{ctrl_idx}:{field_idx}:{dir}")
             }
+            Self::SetNumber {
+                ctrl_idx,
+                field_idx,
+                step_idx,
+            } => format!("{INLINE_WIDGET_REGION_PREFIX}p:{ctrl_idx}:{field_idx}:{step_idx}"),
             Self::EditText {
                 ctrl_idx,
                 field_idx,
@@ -239,6 +250,15 @@ impl InlineControlAction {
                     delta_sign,
                 })
             }
+            "p" => {
+                let field_idx = parts.next()?.parse::<usize>().ok()?;
+                let step_idx = parts.next()?.parse::<usize>().ok()?;
+                Some(Self::SetNumber {
+                    ctrl_idx,
+                    field_idx,
+                    step_idx,
+                })
+            }
             _ => None,
         }
     }
@@ -255,13 +275,33 @@ pub enum InlineSubmitStatus {
 pub struct InlineCardState {
     pub active_form_ctrl: Option<usize>,
     pub values: HashMap<(usize, String), Value>,
-    pub status: Option<InlineSubmitStatus>,
+    pub control_statuses: HashMap<usize, InlineSubmitStatus>,
+    pub last_submitted_at: HashMap<usize, std::time::Instant>,
+}
+
+impl InlineCardState {
+    fn clear_failed(&mut self, ctrl_idx: usize) {
+        if matches!(
+            self.control_statuses.get(&ctrl_idx),
+            Some(InlineSubmitStatus::Failed { .. })
+        ) {
+            self.control_statuses.remove(&ctrl_idx);
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PendingInlineTicket {
+    ticket: ControlTicket,
+    card_key: Option<String>,
+    ctrl_idx: usize,
+    action: String,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct InlineWidgetStore {
     cards: HashMap<String, InlineCardState>,
-    pending_tickets: Vec<(ControlTicket, String, String)>,
+    pending_tickets: Vec<PendingInlineTicket>,
 }
 
 impl InlineWidgetStore {
@@ -276,6 +316,19 @@ impl InlineWidgetStore {
 
     pub fn card_state(&self, card_key: &str) -> Option<&InlineCardState> {
         self.cards.get(card_key)
+    }
+
+    pub fn control_status(&self, card_key: &str, ctrl_idx: usize) -> Option<&InlineSubmitStatus> {
+        self.cards
+            .get(card_key)
+            .and_then(|c| c.control_statuses.get(&ctrl_idx))
+    }
+
+    pub fn is_debounced(&self, card_key: &str, ctrl_idx: usize) -> bool {
+        self.cards
+            .get(card_key)
+            .and_then(|c| c.last_submitted_at.get(&ctrl_idx))
+            .is_some_and(|at| at.elapsed() < QUICK_SUBMIT_DEBOUNCE)
     }
 
     pub fn active_form_ctrl(&self, spec: &InteractiveCardSpec) -> Option<usize> {
@@ -312,9 +365,7 @@ impl InlineWidgetStore {
     pub fn select_tab(&mut self, spec: &InteractiveCardSpec, ctrl_idx: usize) {
         let entry = self.cards.entry(spec.card_key()).or_default();
         entry.active_form_ctrl = Some(ctrl_idx);
-        if matches!(entry.status, Some(InlineSubmitStatus::Failed { .. })) {
-            entry.status = None;
-        }
+        entry.clear_failed(ctrl_idx);
     }
 
     pub fn toggle_confirm(
@@ -338,9 +389,7 @@ impl InlineWidgetStore {
         entry
             .values
             .insert((ctrl_idx, field.name.clone()), Value::Bool(!current));
-        if matches!(entry.status, Some(InlineSubmitStatus::Failed { .. })) {
-            entry.status = None;
-        }
+        entry.clear_failed(ctrl_idx);
         true
     }
 
@@ -369,9 +418,7 @@ impl InlineWidgetStore {
             (ctrl_idx, field.name.clone()),
             Value::String(chosen.clone()),
         );
-        if matches!(entry.status, Some(InlineSubmitStatus::Failed { .. })) {
-            entry.status = None;
-        }
+        entry.clear_failed(ctrl_idx);
         true
     }
 
@@ -407,9 +454,7 @@ impl InlineWidgetStore {
         let entry = self.cards.entry(spec.card_key()).or_default();
         if let Some(pos) = selected.iter().position(|s| s == chosen) {
             selected.remove(pos);
-            if matches!(entry.status, Some(InlineSubmitStatus::Failed { .. })) {
-                entry.status = None;
-            }
+            entry.clear_failed(ctrl_idx);
         } else {
             if let Some(hi) = *max
                 && selected.len() >= hi
@@ -419,19 +464,20 @@ impl InlineWidgetStore {
                     .get(ctrl_idx)
                     .map(|c| c.action.clone())
                     .unwrap_or_default();
-                entry.status = Some(InlineSubmitStatus::Failed {
-                    action,
-                    error: format!(
-                        "{} allows at most {hi} selection(s)",
-                        field.prompt.as_deref().unwrap_or(&field.name)
-                    ),
-                });
+                entry.control_statuses.insert(
+                    ctrl_idx,
+                    InlineSubmitStatus::Failed {
+                        action,
+                        error: format!(
+                            "{} allows at most {hi} selection(s)",
+                            field.prompt.as_deref().unwrap_or(&field.name)
+                        ),
+                    },
+                );
                 return true;
             }
             selected.push(chosen.clone());
-            if matches!(entry.status, Some(InlineSubmitStatus::Failed { .. })) {
-                entry.status = None;
-            }
+            entry.clear_failed(ctrl_idx);
         }
         entry.values.insert(
             (ctrl_idx, field.name.clone()),
@@ -471,16 +517,53 @@ impl InlineWidgetStore {
         if let Some(hi) = *max {
             next = next.min(hi);
         }
-        let Some(num) = serde_json::Number::from_f64(next) else {
-            return false;
-        };
+        let num =
+            if discrete_integer_scale(*min, *max).is_some() && (next - next.round()).abs() < 1e-9 {
+                serde_json::Number::from(next.round() as i64)
+            } else {
+                let Some(num) = serde_json::Number::from_f64(next) else {
+                    return false;
+                };
+                num
+            };
         let entry = self.cards.entry(spec.card_key()).or_default();
         entry
             .values
             .insert((ctrl_idx, field.name.clone()), Value::Number(num));
-        if matches!(entry.status, Some(InlineSubmitStatus::Failed { .. })) {
-            entry.status = None;
+        entry.clear_failed(ctrl_idx);
+        true
+    }
+
+    pub fn set_number_step(
+        &mut self,
+        spec: &InteractiveCardSpec,
+        ctrl_idx: usize,
+        field_idx: usize,
+        step_idx: usize,
+    ) -> bool {
+        let Some(field) = spec
+            .controls
+            .get(ctrl_idx)
+            .and_then(|c| c.fields.get(field_idx))
+        else {
+            return false;
+        };
+        let PreviewFieldKind::Number { min, max, .. } = &field.kind else {
+            return false;
+        };
+        let Some((lo, count)) = discrete_integer_scale(*min, *max) else {
+            return false;
+        };
+        if step_idx >= count {
+            return false;
         }
+        let target = lo + step_idx as i64;
+        let entry = self.cards.entry(spec.card_key()).or_default();
+        entry.values.insert(
+            (ctrl_idx, field.name.clone()),
+            Value::Number(serde_json::Number::from(target)),
+        );
+        entry.clear_failed(ctrl_idx);
         true
     }
 
@@ -489,9 +572,7 @@ impl InlineWidgetStore {
         entry
             .values
             .insert((ctrl_idx, field_name.to_owned()), Value::String(text));
-        if matches!(entry.status, Some(InlineSubmitStatus::Failed { .. })) {
-            entry.status = None;
-        }
+        entry.clear_failed(ctrl_idx);
     }
 
     pub fn build_payload(
@@ -522,46 +603,105 @@ impl InlineWidgetStore {
         Ok(payload)
     }
 
-    pub fn mark_sending(&mut self, card_key: String, action: String, ticket: ControlTicket) {
+    pub fn mark_sending(
+        &mut self,
+        card_key: String,
+        ctrl_idx: usize,
+        action: String,
+        ticket: ControlTicket,
+    ) {
         let entry = self.cards.entry(card_key.clone()).or_default();
-        entry.status = Some(InlineSubmitStatus::Sending {
-            action: action.clone(),
+        entry.control_statuses.insert(
+            ctrl_idx,
+            InlineSubmitStatus::Sending {
+                action: action.clone(),
+            },
+        );
+        entry
+            .last_submitted_at
+            .insert(ctrl_idx, std::time::Instant::now());
+        self.pending_tickets.push(PendingInlineTicket {
+            ticket,
+            card_key: Some(card_key),
+            ctrl_idx,
+            action,
         });
-        self.pending_tickets.push((ticket, card_key, action));
     }
 
-    pub fn mark_sent(&mut self, card_key: String, action: String) {
+    pub fn track_modal_ticket(&mut self, action: String, ticket: ControlTicket) {
+        self.pending_tickets.push(PendingInlineTicket {
+            ticket,
+            card_key: None,
+            ctrl_idx: 0,
+            action,
+        });
+    }
+
+    pub fn mark_sent(&mut self, card_key: String, ctrl_idx: usize, action: String) {
         let entry = self.cards.entry(card_key).or_default();
-        entry.status = Some(InlineSubmitStatus::Sent { action });
+        entry
+            .control_statuses
+            .insert(ctrl_idx, InlineSubmitStatus::Sent { action });
+        entry
+            .last_submitted_at
+            .insert(ctrl_idx, std::time::Instant::now());
     }
 
-    pub fn mark_failed(&mut self, card_key: String, action: String, error: String) {
+    pub fn mark_failed(
+        &mut self,
+        card_key: String,
+        ctrl_idx: usize,
+        action: String,
+        error: String,
+    ) {
         let entry = self.cards.entry(card_key).or_default();
-        entry.status = Some(InlineSubmitStatus::Failed { action, error });
+        entry
+            .control_statuses
+            .insert(ctrl_idx, InlineSubmitStatus::Failed { action, error });
+        entry.last_submitted_at.remove(&ctrl_idx);
     }
 
-    /// Consumes a tracked `TuiCommand::SubmissionResult` if it belongs to an inline widget.
-    /// Returns `Some(card_key)` when matched so the caller repaints that card without touching the composer.
+    /// Consumes a tracked `TuiCommand::SubmissionResult` if it belongs to an inline widget or
+    /// preview-controls modal. Returns `Some(card_key)` when matched (`Some(Some(key))` for an
+    /// attached card, `Some(None)` for a detached modal interaction) so the caller updates the
+    /// card or surfaces an error toast without touching the composer.
     pub fn handle_submission_result(
         &mut self,
         ticket: Option<&ControlTicket>,
         result: &Result<(), String>,
-    ) -> Option<String> {
+    ) -> Option<Option<String>> {
         let ticket = ticket?;
         let pos = self
             .pending_tickets
             .iter()
-            .position(|(pending, _, _)| pending == ticket)?;
-        let (_, card_key, action) = self.pending_tickets.remove(pos);
-        let entry = self.cards.entry(card_key.clone()).or_default();
-        entry.status = Some(match result {
-            Ok(()) => InlineSubmitStatus::Sent { action },
-            Err(error) => InlineSubmitStatus::Failed {
-                action,
-                error: error.clone(),
-            },
-        });
-        Some(card_key)
+            .position(|pending| &pending.ticket == ticket)?;
+        let pending = self.pending_tickets.remove(pos);
+        if let Some(card_key) = pending.card_key {
+            let entry = self.cards.entry(card_key.clone()).or_default();
+            match result {
+                Ok(()) => {
+                    entry.control_statuses.insert(
+                        pending.ctrl_idx,
+                        InlineSubmitStatus::Sent {
+                            action: pending.action,
+                        },
+                    );
+                }
+                Err(error) => {
+                    entry.control_statuses.insert(
+                        pending.ctrl_idx,
+                        InlineSubmitStatus::Failed {
+                            action: pending.action,
+                            error: error.clone(),
+                        },
+                    );
+                    entry.last_submitted_at.remove(&pending.ctrl_idx);
+                }
+            }
+            Some(Some(card_key))
+        } else {
+            Some(None)
+        }
     }
 }
 
@@ -592,20 +732,60 @@ pub fn default_field_value(field: &PreviewControlField) -> Value {
             if let Some(hi) = *max {
                 val = val.min(hi);
             }
-            serde_json::Number::from_f64(val)
-                .map(Value::Number)
-                .unwrap_or(Value::Null)
+            if discrete_integer_scale(*min, *max).is_some() && val.is_finite() {
+                Value::Number(serde_json::Number::from(val.round() as i64))
+            } else {
+                serde_json::Number::from_f64(val)
+                    .map(Value::Number)
+                    .unwrap_or(Value::Null)
+            }
         }
     }
 }
 
+pub fn discrete_integer_scale(min: Option<f64>, max: Option<f64>) -> Option<(i64, usize)> {
+    let (Some(lo), Some(hi)) = (min, max) else {
+        return None;
+    };
+    if !lo.is_finite() || !hi.is_finite() || lo < 0.0 {
+        return None;
+    }
+    if lo.fract().abs() >= 1e-9 || hi.fract().abs() >= 1e-9 {
+        return None;
+    }
+    if (smart_number_step(min, max) - 1.0).abs() >= 1e-9 {
+        return None;
+    }
+    // Keep integer representation exact inside IEEE-754 f64 significand.
+    if lo.abs() > 9_007_199_254_740_991.0 || hi.abs() > 9_007_199_254_740_991.0 {
+        return None;
+    }
+    let lo_i = lo.round() as i64;
+    let hi_i = hi.round() as i64;
+    if lo_i < 0 {
+        return None;
+    }
+    let count = hi_i.checked_sub(lo_i)?.checked_add(1)?;
+    if (2..=10).contains(&count) {
+        Some((lo_i, count as usize))
+    } else {
+        None
+    }
+}
+
 pub fn smart_number_step(min: Option<f64>, max: Option<f64>) -> f64 {
-    if let (Some(lo), Some(hi)) = (min, max) {
+    if let (Some(lo), Some(hi)) = (min, max)
+        && lo.is_finite()
+        && hi.is_finite()
+    {
         let span = (hi - lo).abs();
         if span <= 2.0 {
             return 0.1;
         }
         if span <= 20.0 {
+            if lo.fract().abs() < 1e-9 && hi.fract().abs() < 1e-9 {
+                return 1.0;
+            }
             return 0.5;
         }
         if span <= 100.0 {
@@ -692,6 +872,11 @@ mod tests {
                 field_idx: 3,
                 delta_sign: 1,
             },
+            InlineControlAction::SetNumber {
+                ctrl_idx: 1,
+                field_idx: 3,
+                step_idx: 4,
+            },
             InlineControlAction::EditText {
                 ctrl_idx: 1,
                 field_idx: 4,
@@ -717,11 +902,11 @@ mod tests {
         // Exceeding max=2 surfaces validation error without mutating selection past max:
         assert!(store.toggle_multi(&spec, 1, 2, 2));
         assert!(matches!(
-            store
-                .card_state(&spec.card_key())
-                .and_then(|c| c.status.as_ref()),
+            store.control_status(&spec.card_key(), 1),
             Some(InlineSubmitStatus::Failed { .. })
         ));
+        // Control 0 remains unaffected by control 1's validation failure.
+        assert!(store.control_status(&spec.card_key(), 0).is_none());
         assert!(store.step_number(&spec, 1, 3, 1));
         assert_eq!(
             spec.controls[1].delivery,
@@ -735,7 +920,7 @@ mod tests {
         assert_eq!(payload["temp"], serde_json::json!(0.8));
         assert!(payload.get("note").is_none());
 
-        let ticket = ControlTicket {
+        let ticket0 = ControlTicket {
             binding: crate::control::ViewBinding {
                 view_id: uuid::Uuid::now_v7(),
                 revision: 1,
@@ -746,18 +931,184 @@ mod tests {
             request_id: uuid::Uuid::now_v7(),
             history_head: None,
         };
-        store.mark_sending(spec.card_key(), "tune".into(), ticket.clone());
+        let ticket1 = ControlTicket {
+            binding: ticket0.binding.clone(),
+            request_id: uuid::Uuid::now_v7(),
+            history_head: None,
+        };
+        store.mark_sending(spec.card_key(), 0, "approve".into(), ticket0.clone());
+        store.mark_sending(spec.card_key(), 1, "tune".into(), ticket1.clone());
         assert!(store.has_pending());
-        let matched = store.handle_submission_result(Some(&ticket), &Ok(()));
-        assert_eq!(matched.as_deref(), Some("proj:tuning:blk_1"));
-        assert!(!store.has_pending());
+        assert!(store.is_debounced(&spec.card_key(), 0));
+        assert!(store.is_debounced(&spec.card_key(), 1));
+
+        // Resolving control 1 leaves control 0 Sending cleanly isolated.
+        let matched = store.handle_submission_result(Some(&ticket1), &Ok(()));
+        assert_eq!(matched, Some(Some("proj:tuning:blk_1".to_owned())));
+        assert!(store.has_pending());
         assert_eq!(
-            store
-                .card_state(&spec.card_key())
-                .and_then(|c| c.status.as_ref()),
+            store.control_status(&spec.card_key(), 1),
             Some(&InlineSubmitStatus::Sent {
                 action: "tune".into()
             })
         );
+        assert_eq!(
+            store.control_status(&spec.card_key(), 0),
+            Some(&InlineSubmitStatus::Sending {
+                action: "approve".into()
+            })
+        );
+
+        // Resolving control 0 with an error clears its debounce so immediate retry is possible.
+        let matched0 = store.handle_submission_result(Some(&ticket0), &Err("denied".into()));
+        assert_eq!(matched0, Some(Some("proj:tuning:blk_1".to_owned())));
+        assert!(!store.has_pending());
+        assert!(!store.is_debounced(&spec.card_key(), 0));
+        assert_eq!(
+            store.control_status(&spec.card_key(), 0),
+            Some(&InlineSubmitStatus::Failed {
+                action: "approve".into(),
+                error: "denied".into(),
+            })
+        );
+        // Control 1 still displays its own Sent receipt.
+        assert_eq!(
+            store.control_status(&spec.card_key(), 1),
+            Some(&InlineSubmitStatus::Sent {
+                action: "tune".into()
+            })
+        );
+    }
+
+    #[test]
+    fn smart_number_step_and_discrete_integer_scale_handle_integer_and_continuous_ranges() {
+        // Continuous / tiny spans stay 0.1 and do NOT become discrete pip scales.
+        assert_eq!(smart_number_step(Some(0.0), Some(1.0)), 0.1);
+        assert_eq!(smart_number_step(Some(0.0), Some(2.0)), 0.1);
+        assert_eq!(discrete_integer_scale(Some(0.0), Some(1.0)), None);
+        assert_eq!(discrete_integer_scale(Some(0.0), Some(2.0)), None);
+
+        // Whole-integer ranges in (2, 20] step cleanly by 1.0.
+        assert_eq!(smart_number_step(Some(1.0), Some(5.0)), 1.0);
+        assert_eq!(smart_number_step(Some(0.0), Some(10.0)), 1.0);
+        assert_eq!(discrete_integer_scale(Some(1.0), Some(5.0)), Some((1, 5)));
+        assert_eq!(discrete_integer_scale(Some(1.0), Some(10.0)), Some((1, 10)));
+        assert_eq!(discrete_integer_scale(Some(0.0), Some(9.0)), Some((0, 10)));
+        // 0..=10 has 11 discrete points (> 10), so it uses the continuous hairline gauge.
+        assert_eq!(discrete_integer_scale(Some(0.0), Some(10.0)), None);
+
+        // Fractional bounds in (2, 20] stay 0.5 and do not become discrete pips.
+        assert_eq!(smart_number_step(Some(0.5), Some(5.5)), 0.5);
+        assert_eq!(discrete_integer_scale(Some(0.5), Some(5.5)), None);
+
+        // Larger spans keep 1.0 / 10.0 / scaled step.
+        assert_eq!(smart_number_step(Some(0.0), Some(100.0)), 1.0);
+        assert_eq!(smart_number_step(Some(0.0), Some(1000.0)), 10.0);
+        assert_eq!(discrete_integer_scale(Some(0.0), Some(100.0)), None);
+        assert_eq!(discrete_integer_scale(None, Some(5.0)), None);
+
+        // Negative bounds use stepper + hairline gauge instead of discrete pips.
+        assert_eq!(discrete_integer_scale(Some(-3.0), Some(3.0)), None);
+        assert_eq!(smart_number_step(Some(-3.0), Some(3.0)), 1.0);
+        // Positive offset scales (5..=10) remain discrete pip scales.
+        assert_eq!(discrete_integer_scale(Some(5.0), Some(10.0)), Some((5, 6)));
+    }
+
+    #[test]
+    fn untouched_discrete_integer_default_serializes_as_exact_json_integer() {
+        let controls = parse_preview_controls(&serde_json::json!([
+            {
+                "action": "rate",
+                "label": "Submit Rating",
+                "fields": [
+                    { "name": "score", "kind": "number", "min": 1, "max": 5, "default": 3 },
+                    { "name": "offset_tier", "kind": "number", "min": 5, "max": 10 }
+                ]
+            }
+        ]))
+        .unwrap();
+        let spec = InteractiveCardSpec {
+            project_id: Some("p".into()),
+            topic_id: "rating".into(),
+            block_id: Some("b_int".into()),
+            call_id: None,
+            title: "Rate".into(),
+            kind: "markdown".into(),
+            widgets: Vec::new(),
+            controls,
+        };
+        let store = InlineWidgetStore::default();
+        let payload = store.build_payload(&spec, 0).unwrap();
+        assert_eq!(payload["score"].as_i64(), Some(3));
+        assert_eq!(serde_json::to_string(&payload["score"]).unwrap(), "3");
+        assert_eq!(payload["offset_tier"].as_i64(), Some(5));
+        assert_eq!(serde_json::to_string(&payload["offset_tier"]).unwrap(), "5");
+    }
+
+    #[test]
+    fn set_number_step_sets_exact_integer_and_clears_control_failure() {
+        let controls = parse_preview_controls(&serde_json::json!([
+            {
+                "action": "rate",
+                "label": "Submit Rating",
+                "fields": [
+                    { "name": "score", "kind": "number", "min": 1, "max": 5, "default": 1 }
+                ]
+            }
+        ]))
+        .unwrap();
+        let spec = InteractiveCardSpec {
+            project_id: Some("p".into()),
+            topic_id: "rating".into(),
+            block_id: Some("b1".into()),
+            call_id: None,
+            title: "Rate".into(),
+            kind: "markdown".into(),
+            widgets: Vec::new(),
+            controls,
+        };
+        let mut store = InlineWidgetStore::default();
+        store.mark_failed(spec.card_key(), 0, "rate".into(), "validation".into());
+
+        // Out-of-bounds step is rejected.
+        assert!(!store.set_number_step(&spec, 0, 0, 5));
+        assert!(matches!(
+            store.control_status(&spec.card_key(), 0),
+            Some(InlineSubmitStatus::Failed { .. })
+        ));
+
+        // Clicking pip index 3 sets score directly to 1 + 3 = 4 and clears the failure.
+        assert!(store.set_number_step(&spec, 0, 0, 3));
+        assert!(store.control_status(&spec.card_key(), 0).is_none());
+        let payload = store.build_payload(&spec, 0).unwrap();
+        assert_eq!(payload["score"], serde_json::json!(4));
+
+        // Stepping +1 from 4 reaches 5 cleanly (no 0.5 drift).
+        assert!(store.step_number(&spec, 0, 0, 1));
+        let payload = store.build_payload(&spec, 0).unwrap();
+        assert_eq!(payload["score"], serde_json::json!(5));
+    }
+
+    #[test]
+    fn debounce_guard_expires_after_window() {
+        let mut store = InlineWidgetStore::default();
+        let card_key = "p:t:b".to_owned();
+        store.mark_sent(card_key.clone(), 0, "ping".into());
+        assert!(store.is_debounced(&card_key, 0));
+        assert!(!store.is_debounced(&card_key, 1));
+
+        // Simulate elapsed time past the 450ms anti-bounce window.
+        store
+            .cards
+            .get_mut(&card_key)
+            .unwrap()
+            .last_submitted_at
+            .insert(
+                0,
+                std::time::Instant::now()
+                    .checked_sub(QUICK_SUBMIT_DEBOUNCE + std::time::Duration::from_millis(50))
+                    .unwrap(),
+            );
+        assert!(!store.is_debounced(&card_key, 0));
     }
 }

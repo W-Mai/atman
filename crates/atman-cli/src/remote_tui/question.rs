@@ -160,6 +160,11 @@ async fn draft(
                     }
                 }
             }
+            TuiControl::PreviewInteract(_) => {
+                let _ = request.replies.send(TuiCommand::SubmissionResult {
+                    result: Err("Preview interactions are unavailable in Quick Ask".into()),
+                });
+            }
             TuiControl::Question(Command::Retry(Retry::Handoff {
                 kind: HandoffKind::Launch,
                 request_id,
@@ -719,6 +724,11 @@ async fn live(
                     let _ = replies.send(TuiCommand::SubmissionResult {
                         result: result.map_err(|error| format!("{error:#}")),
                     });
+                });
+            }
+            TuiControl::PreviewInteract(_) => {
+                let _ = request.replies.send(TuiCommand::SubmissionResult {
+                    result: Err("Preview interactions are unavailable in Quick Ask".into()),
                 });
             }
             TuiControl::CancelFlow | TuiControl::HardStop => {

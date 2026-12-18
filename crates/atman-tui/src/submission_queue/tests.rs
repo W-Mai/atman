@@ -563,3 +563,55 @@ async fn pending_pages_share_order_and_edits_without_sharing_view_position_or_co
     );
     worker.shutdown().await.unwrap();
 }
+
+#[test]
+fn preview_interaction_queue_item_uses_preview_label_and_clean_summary() {
+    let mut item = item();
+    let QueueItem::Instance { entry, .. } = &mut item else {
+        unreachable!()
+    };
+    entry.envelope.request.sender = SenderIdentity::Host(Uuid::new_v4());
+    entry.envelope.request.payload = InboxPayload::Internal {
+        kind: "preview_interaction".into(),
+        content: atman_runtime::preview_store::build_preview_interaction_content(
+            Some("proj_1"),
+            "microapp-demo",
+            "Microapp Demo",
+            Some("blk_1"),
+            Uuid::now_v7(),
+            "rate",
+            serde_json::json!({ "score": 5, "ok": true }),
+        ),
+    };
+    assert!(!item.editable());
+    assert_eq!(item.label(), "preview");
+    assert_eq!(item.text(), "rate · Microapp Demo · score=5, ok=true");
+
+    let legacy_payload = InboxPayload::UserSubmission {
+        content: UserContent {
+            audio: Vec::new(),
+            text: r#"!nudge {"type":"preview_interaction","topic_id":"release","title":"Release Panel","action":"ship","payload":{"canary":true}}"#.into(),
+            images: Vec::new(),
+            presentation: None,
+        },
+        invocation: Default::default(),
+    };
+    assert_eq!(
+        payload_text(&legacy_payload),
+        "ship · Release Panel · canary=true"
+    );
+
+    let empty_payload = InboxPayload::Internal {
+        kind: "preview_interaction".into(),
+        content: atman_runtime::preview_store::build_preview_interaction_content(
+            None,
+            "ping-topic",
+            "Ping Card",
+            None,
+            Uuid::now_v7(),
+            "ping",
+            serde_json::json!({}),
+        ),
+    };
+    assert_eq!(payload_text(&empty_payload), "ping · Ping Card");
+}

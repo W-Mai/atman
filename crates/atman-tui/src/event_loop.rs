@@ -794,6 +794,33 @@ pub(crate) async fn run_frames(
                 .set_text(&card_key, ctrl_idx, &field_name, text);
             app.app.touch_interactive_card_by_key(&card_key);
         }
+        if let Some(dispatch) = app.wm.modals.form_modal.take_preview_interaction_ticket() {
+            match (dispatch.card_key, dispatch.ticket) {
+                (Some(card_key), Some(ticket)) => {
+                    app.app.inline_widgets.mark_sending(
+                        card_key.clone(),
+                        dispatch.ctrl_idx,
+                        dispatch.action,
+                        ticket,
+                    );
+                    app.app.touch_interactive_card_by_key(&card_key);
+                }
+                (Some(card_key), None) => {
+                    app.app.inline_widgets.mark_sent(
+                        card_key.clone(),
+                        dispatch.ctrl_idx,
+                        dispatch.action,
+                    );
+                    app.app.touch_interactive_card_by_key(&card_key);
+                }
+                (None, Some(ticket)) => {
+                    app.app
+                        .inline_widgets
+                        .track_modal_ticket(dispatch.action, ticket);
+                }
+                (None, None) => {}
+            }
+        }
         views.install_question_handoffs(&mut app, &mut editor, &mut handle, hub.as_ref());
         let close = app.app.project_sidebar.lock().unwrap().take_close();
         if let Some(target) = close

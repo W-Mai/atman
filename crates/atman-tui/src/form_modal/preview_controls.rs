@@ -5,14 +5,24 @@ use atman_runtime::preview_store::{
 use serde_json::{Map, Value, json};
 
 use crate::{
-    ControlSender, TuiControl, TuiSubmission,
+    ControlSender, TuiControl, TuiPreviewInteraction, TuiSubmission,
     app::{AppState, FsDetail, OutputItem},
 };
 
 use super::{FormAnswer, FormKind, FormModal, FormQuestion, FormSubmission};
 
 #[derive(Debug, Clone)]
+pub struct PreviewInteractionTicket {
+    pub card_key: Option<String>,
+    pub ctrl_idx: usize,
+    pub action: String,
+    pub ticket: Option<crate::control::ControlTicket>,
+}
+
+#[derive(Debug, Clone)]
 pub(super) struct InteractivePreviewTarget {
+    pub card_key: Option<String>,
+    pub project_id: Option<String>,
     pub topic_id: String,
     pub block_id: Option<String>,
     pub title: String,
@@ -120,6 +130,8 @@ fn find_latest_interactive_preview(app: &AppState) -> Option<InteractivePreviewT
             && !spec.controls.is_empty()
         {
             return Some(InteractivePreviewTarget {
+                card_key: Some(spec.card_key()),
+                project_id: spec.project_id.clone(),
                 topic_id: spec.topic_id.clone(),
                 block_id: spec.block_id.clone(),
                 title: spec.title.clone(),
@@ -167,6 +179,8 @@ fn find_latest_interactive_preview(app: &AppState) -> Option<InteractivePreviewT
 
             if !controls.is_empty() {
                 return Some(InteractivePreviewTarget {
+                    card_key: None,
+                    project_id,
                     topic_id,
                     block_id,
                     title,
@@ -267,11 +281,29 @@ fn build_field_question(field: &PreviewControlField) -> (FormQuestion, Option<Fo
     }
 }
 
-pub(crate) fn format_interaction_submission(
+pub fn format_interaction_submission(
     topic_id: &str,
     block_id: Option<&str>,
     title: &str,
     spec: &PreviewControlSpec,
+    payload: Value,
+) -> TuiSubmission {
+    format_interaction_submission_parts(
+        topic_id,
+        block_id,
+        title,
+        &spec.action,
+        spec.delivery,
+        payload,
+    )
+}
+
+pub fn format_interaction_submission_parts(
+    topic_id: &str,
+    block_id: Option<&str>,
+    title: &str,
+    action: &str,
+    delivery: PreviewInteractionDelivery,
     payload: Value,
 ) -> TuiSubmission {
     let envelope = json!({
@@ -279,11 +311,11 @@ pub(crate) fn format_interaction_submission(
         "topic_id": topic_id,
         "block_id": block_id,
         "title": title,
-        "action": spec.action,
+        "action": action,
         "payload": payload,
     });
     let body = serde_json::to_string(&envelope).unwrap_or_else(|_| "{}".into());
-    let text = match spec.delivery {
+    let text = match delivery {
         PreviewInteractionDelivery::AtBoundary => format!("!nudge {body}"),
         PreviewInteractionDelivery::NextTurn => body,
     };
@@ -318,6 +350,8 @@ impl FormModal {
             return Err("This preview card has no interactive controls".into());
         }
         self.open_preview_target(InteractivePreviewTarget {
+            card_key: Some(spec.card_key()),
+            project_id: spec.project_id.clone(),
             topic_id: spec.topic_id.clone(),
             block_id: spec.block_id.clone(),
             title: spec.title.clone(),
@@ -349,6 +383,8 @@ impl FormModal {
         self.reset_question_state();
         self.preview_controls = Some(PreviewControlsForm {
             target: InteractivePreviewTarget {
+                card_key: Some(spec.card_key()),
+                project_id: spec.project_id.clone(),
                 topic_id: spec.topic_id.clone(),
                 block_id: spec.block_id.clone(),
                 title: spec.title.clone(),
@@ -426,6 +462,57 @@ impl FormModal {
         });
     }
 
+    fn send_preview_interaction(
+        &mut self,
+        target: &InteractivePreviewTarget,
+        ctrl_idx: usize,
+        spec: &PreviewControlSpec,
+        payload: Value,
+        tx: Option<&ControlSender>,
+    ) {
+        let Some(tx) = tx else {
+            self.pending_submission = None;
+            self.error = Some("Session submission channel is unavailable".into());
+            return;
+        };
+        match tx.send_tracked(TuiControl::PreviewInteract(Box::new(
+            TuiPreviewInteraction {
+                project_id: target.project_id.clone(),
+                topic_id: target.topic_id.clone(),
+                block_id: target.block_id.clone(),
+                title: target.title.clone(),
+                action: spec.action.clone(),
+                delivery: spec.delivery,
+                payload,
+            },
+        ))) {
+            Ok(Some(ticket)) => {
+                self.preview_interaction_ticket = Some(PreviewInteractionTicket {
+                    card_key: target.card_key.clone(),
+                    ctrl_idx,
+                    action: spec.action.clone(),
+                    ticket: Some(ticket),
+                });
+                self.close();
+            }
+            Ok(None) => {
+                if target.card_key.is_some() {
+                    self.preview_interaction_ticket = Some(PreviewInteractionTicket {
+                        card_key: target.card_key.clone(),
+                        ctrl_idx,
+                        action: spec.action.clone(),
+                        ticket: None,
+                    });
+                }
+                self.close();
+            }
+            Err(_) => {
+                self.pending_submission = None;
+                self.error = Some("Submission channel closed".into());
+            }
+        }
+    }
+
     pub(super) fn dispatch_preview_controls(
         &mut self,
         submission: FormSubmission,
@@ -451,19 +538,7 @@ impl FormModal {
                     return;
                 };
                 if spec.fields.is_empty() {
-                    let Some(tx) = tx else {
-                        self.pending_submission = None;
-                        self.error = Some("Session submission channel is unavailable".into());
-                        return;
-                    };
-                    let _ = tx.send(TuiControl::Submit(format_interaction_submission(
-                        &state.target.topic_id,
-                        state.target.block_id.as_deref(),
-                        &state.target.title,
-                        spec,
-                        json!({}),
-                    )));
-                    self.close();
+                    self.send_preview_interaction(&state.target, *index, spec, json!({}), tx);
                 } else {
                     self.install_preview_control_fields(state.target, *index);
                 }
@@ -550,19 +625,7 @@ impl FormModal {
                     self.error = Some(err.message);
                     return;
                 }
-                let Some(tx) = tx else {
-                    self.pending_submission = None;
-                    self.error = Some("Session submission channel is unavailable".into());
-                    return;
-                };
-                let _ = tx.send(TuiControl::Submit(format_interaction_submission(
-                    &state.target.topic_id,
-                    state.target.block_id.as_deref(),
-                    &state.target.title,
-                    spec,
-                    payload_val,
-                )));
-                self.close();
+                self.send_preview_interaction(&state.target, idx, spec, payload_val, tx);
             }
         }
     }
@@ -622,5 +685,169 @@ mod tests {
         assert_eq!(target.title, "Microapp Demo");
         assert_eq!(target.controls.len(), 1);
         assert_eq!(target.controls[0].action, "microapp_ping");
+    }
+
+    #[test]
+    fn dispatch_preview_controls_emits_typed_preview_interact_with_project_id() {
+        let mut modal = FormModal::default();
+        let spec = crate::inline_widget::InteractiveCardSpec {
+            project_id: Some("proj_demo".into()),
+            topic_id: "tuner".into(),
+            block_id: Some("blk_42".into()),
+            call_id: None,
+            title: "Threshold Tuner".into(),
+            kind: "markdown".into(),
+            widgets: Vec::new(),
+            controls: parse_preview_controls(&json!([
+                {
+                    "action": "apply_threshold",
+                    "label": "Apply",
+                    "delivery": "at_boundary",
+                    "fields": [
+                        { "name": "threshold", "kind": "number", "min": 0.0, "max": 1.0 }
+                    ]
+                }
+            ]))
+            .unwrap(),
+        };
+        modal.open_preview_controls_for_card(&spec).unwrap();
+        let (tx, mut rx) = ControlSender::channel();
+        modal.dispatch_preview_controls(
+            FormSubmission::Submitted {
+                answers: vec![FormAnswer::TextEntered { text: "0.75".into() }],
+            },
+            Some(&tx),
+        );
+        let cmd = rx.try_recv().expect("expected preview interact command");
+        let TuiControl::PreviewInteract(interaction) = cmd else {
+            panic!("expected TuiControl::PreviewInteract");
+        };
+        assert_eq!(interaction.project_id.as_deref(), Some("proj_demo"));
+        assert_eq!(interaction.topic_id, "tuner");
+        assert_eq!(interaction.block_id.as_deref(), Some("blk_42"));
+        assert_eq!(interaction.title, "Threshold Tuner");
+        assert_eq!(interaction.action, "apply_threshold");
+        assert_eq!(interaction.delivery, PreviewInteractionDelivery::AtBoundary);
+        assert_eq!(interaction.payload, json!({ "threshold": 0.75 }));
+        assert!(!modal.open);
+        let bridged = modal
+            .take_preview_interaction_ticket()
+            .expect("untracked session send should still bridge sent card receipt");
+        assert_eq!(bridged.card_key.as_deref(), Some("proj_demo:tuner:blk_42"));
+        assert_eq!(bridged.ctrl_idx, 0);
+        assert_eq!(bridged.action, "apply_threshold");
+        assert!(bridged.ticket.is_none());
+    }
+
+    #[test]
+    fn dispatch_preview_controls_keeps_modal_open_on_closed_channel_and_bridges_flow_ticket() {
+        let spec = crate::inline_widget::InteractiveCardSpec {
+            project_id: Some("proj_demo".into()),
+            topic_id: "tuner".into(),
+            block_id: Some("blk_99".into()),
+            call_id: None,
+            title: "Threshold Tuner".into(),
+            kind: "markdown".into(),
+            widgets: Vec::new(),
+            controls: parse_preview_controls(&json!([
+                { "action": "ping", "label": "Ping" },
+                {
+                    "action": "apply",
+                    "label": "Apply",
+                    "fields": [
+                        { "name": "threshold", "kind": "number", "min": 0.0, "max": 1.0 }
+                    ]
+                }
+            ]))
+            .unwrap(),
+        };
+
+        // 1. Closed channel keeps modal open with error for both zero-field SelectAction and FillControl.
+        let mut modal = FormModal::default();
+        modal.open_preview_controls_for_card(&spec).unwrap();
+        let (closed_tx, closed_rx) = ControlSender::channel();
+        drop(closed_rx);
+        modal.dispatch_preview_controls(
+            FormSubmission::Submitted {
+                answers: vec![FormAnswer::Selected {
+                    index: 0,
+                    label: "Ping (ping)".into(),
+                }],
+            },
+            Some(&closed_tx),
+        );
+        assert!(modal.open, "modal must stay open when channel is closed");
+        assert_eq!(modal.error.as_deref(), Some("Submission channel closed"));
+        assert!(!modal.is_submitting());
+        assert!(modal.take_preview_interaction_ticket().is_none());
+
+        // 2. Tracked flow sender bridges ControlTicket out of FormModal and closes modal.
+        let (bound_tx, mut bound_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (flow_tx, _replies_rx) = ControlSender::for_flow(
+            crate::control::ViewBinding {
+                view_id: uuid::Uuid::now_v7(),
+                revision: 1,
+                flow: crate::control::ViewAddress::Directory {
+                    host: Arc::from("local"),
+                },
+            },
+            bound_tx,
+        );
+        modal.dispatch_preview_controls(
+            FormSubmission::Submitted {
+                answers: vec![FormAnswer::Selected {
+                    index: 0,
+                    label: "Ping (ping)".into(),
+                }],
+            },
+            Some(&flow_tx),
+        );
+        assert!(!modal.open);
+        let bound = bound_rx.try_recv().expect("expected tracked control");
+        let bridged = modal
+            .take_preview_interaction_ticket()
+            .expect("expected bridged ticket");
+        assert_eq!(bridged.card_key.as_deref(), Some("proj_demo:tuner:blk_99"));
+        assert_eq!(bridged.ctrl_idx, 0);
+        assert_eq!(bridged.action, "ping");
+        assert_eq!(bridged.ticket, Some(bound.ticket));
+
+        // 3. Same closed-channel protection & ticket bridging on FillControl(1).
+        modal.open_preview_controls_for_card(&spec).unwrap();
+        modal.dispatch_preview_controls(
+            FormSubmission::Submitted {
+                answers: vec![FormAnswer::Selected {
+                    index: 1,
+                    label: "Apply (apply)".into(),
+                }],
+            },
+            Some(&closed_tx),
+        );
+        assert!(modal.open);
+        modal.dispatch_preview_controls(
+            FormSubmission::Submitted {
+                answers: vec![FormAnswer::TextEntered { text: "0.4".into() }],
+            },
+            Some(&closed_tx),
+        );
+        assert!(modal.open, "FillControl must stay open when channel is closed");
+        assert_eq!(modal.error.as_deref(), Some("Submission channel closed"));
+        assert!(modal.take_preview_interaction_ticket().is_none());
+
+        modal.dispatch_preview_controls(
+            FormSubmission::Submitted {
+                answers: vec![FormAnswer::TextEntered { text: "0.4".into() }],
+            },
+            Some(&flow_tx),
+        );
+        assert!(!modal.open);
+        let bound2 = bound_rx.try_recv().expect("expected tracked fill control");
+        let bridged2 = modal
+            .take_preview_interaction_ticket()
+            .expect("expected bridged fill ticket");
+        assert_eq!(bridged2.card_key.as_deref(), Some("proj_demo:tuner:blk_99"));
+        assert_eq!(bridged2.ctrl_idx, 1);
+        assert_eq!(bridged2.action, "apply");
+        assert_eq!(bridged2.ticket, Some(bound2.ticket));
     }
 }

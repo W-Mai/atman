@@ -2502,7 +2502,7 @@ impl AppState {
         }
     }
 
-    pub(crate) fn touch_interactive_card_by_key(&mut self, card_key: &str) {
+    pub(crate) fn touch_interactive_card_by_key(&mut self, card_key: &str) -> bool {
         let indices: Vec<usize> = self
             .items
             .iter()
@@ -2512,9 +2512,11 @@ impl AppState {
                 _ => None,
             })
             .collect();
+        let matched = !indices.is_empty();
         for idx in indices {
             self.touch_item(idx, OutputMutation::Semantic);
         }
+        matched
     }
 
     pub(crate) fn inline_widget_submission_result(
@@ -2525,7 +2527,19 @@ impl AppState {
         let Some(card_key) = self.inline_widgets.handle_submission_result(ticket, result) else {
             return false;
         };
-        self.touch_interactive_card_by_key(&card_key);
+        let touched_card = card_key
+            .as_deref()
+            .is_some_and(|key| self.touch_interactive_card_by_key(key));
+        if let Err(error) = result
+            && !touched_card
+        {
+            self.push_toast(
+                format!("Preview action failed: {error}"),
+                NoteLevel::Error,
+                std::time::Duration::from_secs(8),
+                ToastPosition::TopRight,
+            );
+        }
         true
     }
 
@@ -2538,15 +2552,13 @@ impl AppState {
             matches!(item, OutputItem::InteractiveCard(existing) if existing.card_key() == key)
         }) {
             let shared = std::sync::Arc::new(spec);
-            self.items
-                .mutate(existing_idx, OutputMutation::Semantic, |item| {
-                    *item = OutputItem::InteractiveCard(shared.clone());
-                    true
-                });
+            self.mutate_item(existing_idx, OutputMutation::Semantic, |item| {
+                *item = OutputItem::InteractiveCard(shared.clone());
+                true
+            });
             return;
         }
-        self.items
-            .push(OutputItem::InteractiveCard(std::sync::Arc::new(spec)));
+        self.push_item(OutputItem::InteractiveCard(std::sync::Arc::new(spec)));
     }
 
     pub fn set_hovered_task(&mut self, id: Option<atman_runtime::TaskId>) {
@@ -3433,11 +3445,8 @@ impl AppState {
 
     pub(crate) fn touch_item(&mut self, index: usize, impact: OutputMutation) -> bool {
         let changed = self.items.touch(index, impact);
-        if changed && matches!(impact, OutputMutation::Interaction) {
-            self.expanded_version = self.expanded_version.wrapping_add(1);
-            self.layout_cache.mark_layout_dirty(index);
-        } else if changed && matches!(impact, OutputMutation::Paint) {
-            self.layout_cache.mark_paint_dirty(index);
+        if changed {
+            self.item_changed(index, impact);
         }
         changed
     }
@@ -10780,5 +10789,101 @@ mod terminal_e2e_tests {
                 termination: None,
             }
         }
+    }
+
+    #[test]
+    fn touch_item_semantic_bumps_items_version_and_marks_layout_dirty() {
+        let mut app = AppState::new("session".into(), None);
+        app.items.push(OutputItem::SystemNote {
+            text: "card".into(),
+            level: NoteLevel::Info,
+        });
+        let v0 = app.items_version;
+        assert!(!app.layout_cache.is_layout_dirty(0));
+
+        assert!(app.touch_item(0, OutputMutation::Semantic));
+        assert_eq!(app.items_version, v0.wrapping_add(1));
+        assert!(app.layout_cache.is_layout_dirty(0));
+
+        let v1 = app.items_version;
+        assert!(app.touch_item(0, OutputMutation::SemanticPreserveSource));
+        assert_eq!(app.items_version, v1.wrapping_add(1));
+        assert!(app.layout_cache.is_layout_dirty(0));
+    }
+
+    #[test]
+    fn inline_widget_submission_result_updates_card_or_pushes_error_toast() {
+        let mut app = AppState::new("session".into(), None);
+        let spec = crate::inline_widget::InteractiveCardSpec {
+            project_id: Some("p".into()),
+            topic_id: "demo".into(),
+            block_id: Some("b1".into()),
+            call_id: None,
+            title: "Demo".into(),
+            kind: "markdown".into(),
+            widgets: Vec::new(),
+            controls: atman_runtime::preview_store::parse_preview_controls(&serde_json::json!([
+                { "action": "ping", "label": "Ping" }
+            ]))
+            .unwrap(),
+        };
+        let card_key = spec.card_key();
+        app.upsert_interactive_card(spec.clone());
+        let v_after_insert = app.items_version;
+        assert!(v_after_insert > 0);
+        // Upserting the same card key invalidates layout and bumps items_version via mutate_item.
+        let mut updated = spec.clone();
+        updated.title = "Demo v2".into();
+        app.upsert_interactive_card(updated);
+        assert_eq!(app.items.len(), 1);
+        assert_eq!(app.items_version, v_after_insert.wrapping_add(1));
+        assert!(app.layout_cache.is_layout_dirty(0));
+
+        let make_ticket = || crate::control::ControlTicket {
+            binding: crate::control::ViewBinding {
+                view_id: uuid::Uuid::now_v7(),
+                revision: 1,
+                flow: crate::control::ViewAddress::Directory {
+                    host: std::sync::Arc::from("local"),
+                },
+            },
+            request_id: uuid::Uuid::now_v7(),
+            history_head: None,
+        };
+
+        // 1. Matching card in items displays inline error without duplicating a toast.
+        let t1 = make_ticket();
+        app.inline_widgets
+            .mark_sending(card_key.clone(), 0, "ping".into(), t1.clone());
+        assert!(app.inline_widget_submission_result(Some(&t1), &Err("rate limited".into())));
+        assert_eq!(
+            app.inline_widgets.control_status(&card_key, 0),
+            Some(&crate::inline_widget::InlineSubmitStatus::Failed {
+                action: "ping".into(),
+                error: "rate limited".into(),
+            })
+        );
+        assert!(app.toasts.is_empty());
+
+        // 2. Detached modal ticket (no matching card) surfaces host error as an Error toast.
+        let t2 = make_ticket();
+        app.inline_widgets
+            .track_modal_ticket("apply".into(), t2.clone());
+        assert!(app.inline_widget_submission_result(Some(&t2), &Err("capability expired".into())));
+        assert_eq!(app.toasts.len(), 1);
+        assert_eq!(
+            app.toasts[0].message,
+            "Preview action failed: capability expired"
+        );
+        assert_eq!(app.toasts[0].level, NoteLevel::Error);
+
+        // 3. Evicted card still surfaces host error as an Error toast.
+        app.remove_item(0);
+        let t3 = make_ticket();
+        app.inline_widgets
+            .mark_sending(card_key, 0, "ping".into(), t3.clone());
+        assert!(app.inline_widget_submission_result(Some(&t3), &Err("flow closed".into())));
+        assert_eq!(app.toasts.len(), 2);
+        assert_eq!(app.toasts[1].message, "Preview action failed: flow closed");
     }
 }

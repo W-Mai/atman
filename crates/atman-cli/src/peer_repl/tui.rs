@@ -249,6 +249,139 @@ impl Attachment {
             .map(|_| ())
     }
 
+    async fn preview_interact_tui(
+        &self,
+        worker: &FlowWorker,
+        request: Uuid,
+        interaction: atman_tui::TuiPreviewInteraction,
+    ) -> Result<()> {
+        use atman_runtime::preview_store::{
+            MAX_PREVIEW_INTERACTION_PAYLOAD_BYTES, PreviewInteractionDelivery, PreviewStore,
+            PreviewStoreErrorKind, build_preview_interaction_content,
+            derive_preview_interaction_request_id, extract_block_controls,
+            validate_preview_interaction,
+        };
+
+        let action = interaction.action.trim();
+        ensure!(
+            !action.is_empty() && action.len() <= 64,
+            "invalid preview action"
+        );
+        ensure!(
+            interaction.payload.is_object(),
+            "Preview interaction payload must be a JSON object"
+        );
+        let encoded_len = serde_json::to_vec(&interaction.payload)?.len();
+        ensure!(
+            encoded_len <= MAX_PREVIEW_INTERACTION_PAYLOAD_BYTES,
+            "Preview interaction payload exceeds 64 KiB limit"
+        );
+
+        let project_id = interaction
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let block_id = interaction
+            .block_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        let stored = if let (Some(pid), Some(bid)) = (project_id.clone(), block_id.clone()) {
+            let data_root = self.data_root.clone();
+            let topic_id = interaction.topic_id.clone();
+            tokio::task::spawn_blocking(move || {
+                match PreviewStore::from_data_dir(data_root).read_block(&pid, &topic_id, &bid) {
+                    Ok(found) => Ok(found),
+                    Err(err) if err.kind == PreviewStoreErrorKind::NotFound => Ok(None),
+                    Err(err) => Err(anyhow::anyhow!(err.message)),
+                }
+            })
+            .await
+            .map_err(|error| anyhow::anyhow!("preview store task failed: {error}"))??
+        } else {
+            None
+        };
+
+        let (topic_title, delivery_pref) = if let Some((topic, block)) = stored {
+            let controls = extract_block_controls(&block.payload);
+            let delivery_pref =
+                validate_preview_interaction(&controls, action, &interaction.payload)
+                    .map_err(|error| anyhow::anyhow!(error.message))?;
+            (topic.title, delivery_pref)
+        } else {
+            let title = if interaction.title.trim().is_empty() {
+                interaction.topic_id.clone()
+            } else {
+                interaction.title.clone()
+            };
+            (title, interaction.delivery)
+        };
+
+        let flow = worker.address();
+        let scope_id = block_id.as_deref().unwrap_or(interaction.topic_id.as_str());
+        let delivery_request_id = derive_preview_interaction_request_id(
+            flow.session_id.0,
+            flow.instance_id.0.0,
+            scope_id,
+            request,
+        );
+        let delivery_mode = match delivery_pref {
+            PreviewInteractionDelivery::NextTurn => DeliveryMode::NextTurn,
+            PreviewInteractionDelivery::AtBoundary => DeliveryMode::AtBoundary,
+        };
+        let content = build_preview_interaction_content(
+            project_id.as_deref(),
+            &interaction.topic_id,
+            &topic_title,
+            block_id.as_deref(),
+            request,
+            action,
+            interaction.payload,
+        );
+        let delivery = atman_runtime::flow_store::inbox::DeliveryRequest {
+            expected_head: None,
+            request_id: delivery_request_id,
+            sender: SenderIdentity::Host(self.host.generation()),
+            recipient: flow.clone(),
+            delivery: delivery_mode,
+            cause: None,
+            correlation: None,
+            scope: None,
+            payload: InboxPayload::Internal {
+                kind: "preview_interaction".into(),
+                content,
+            },
+        };
+        worker.accept_input(delivery, |_| Ok(())).await?;
+
+        // Wakeup is best-effort after durable acceptance: failures here must not turn an
+        // already-accepted preview interaction into an error receipt.
+        let _: Result<()> = async {
+            if matches!(
+                worker.state().await?.state(),
+                atman_rt::InstanceState::Open(_)
+            ) {
+                let snapshot = self.session.snapshot().await?;
+                let dormant_retained = snapshot
+                    .catalog
+                    .flows
+                    .iter()
+                    .find(|row| row.id == worker.address().instance_id)
+                    .is_some_and(|row| row.retention.is_some() && row.retention_resume.is_none());
+                if !dormant_retained {
+                    let _ = self.bind(worker).await;
+                }
+            }
+            Ok(())
+        }
+        .await;
+        Ok(())
+    }
+
     async fn switch_input_model(
         &self,
         context: &atman_runtime::Session,
@@ -341,6 +474,14 @@ impl Attachment {
                     self.submit_tui(worker, request, submission, expected_head)
                         .await
                 };
+                let _ = replies.send(TuiCommand::SubmissionResult {
+                    result: result.map_err(|error| format!("{error:#}")),
+                });
+            }
+            TuiControl::PreviewInteract(interaction) => {
+                let result = self
+                    .preview_interact_tui(worker, request, *interaction)
+                    .await;
                 let _ = replies.send(TuiCommand::SubmissionResult {
                     result: result.map_err(|error| format!("{error:#}")),
                 });
@@ -1258,7 +1399,7 @@ impl Workspace {
                             continue;
                         }
                         let result = match command {
-                            TuiControl::Submit(_) if matches!(view.binding.flow, ViewAddress::QuestionDraft { .. }) => {
+                            TuiControl::Submit(_) | TuiControl::PreviewInteract(_) if matches!(view.binding.flow, ViewAddress::QuestionDraft { .. }) => {
                                 let _ = replies.send(TuiCommand::SubmissionResult { result: Err("Question draft execution is not attached".into()) });
                                 continue;
                             }
@@ -1875,7 +2016,24 @@ impl Workspace {
                                     }
                                     continue;
                                 }
-                                execution.controls.send(ticket.request_id, command, replies.clone())
+                                let track_submission = matches!(
+                                    command,
+                                    TuiControl::Submit(_) | TuiControl::PreviewInteract(_)
+                                );
+                                match execution
+                                    .controls
+                                    .send(ticket.request_id, command, replies.clone())
+                                {
+                                    Ok(()) => Ok(()),
+                                    Err(error) => {
+                                        if track_submission {
+                                            let _ = replies.send(TuiCommand::SubmissionResult {
+                                                result: Err(format!("{error:#}")),
+                                            });
+                                        }
+                                        Err(error)
+                                    }
+                                }
                             },
                         };
                         if let Err(error) = result {
@@ -2026,7 +2184,9 @@ fn reject_archive_control(command: TuiControl, replies: &ControlReplies) {
             request_id: edit.id,
             result: Err(error),
         },
-        TuiControl::Submit(_) => TuiCommand::SubmissionResult { result: Err(error) },
+        TuiControl::Submit(_) | TuiControl::PreviewInteract(_) => {
+            TuiCommand::SubmissionResult { result: Err(error) }
+        }
         TuiControl::GoalControl {
             request_id: Some(request_id),
             ..

@@ -4028,3 +4028,215 @@ async fn native_tui_routes_input_ack_goal_and_forms_through_the_bound_flow() {
     ));
     attachment.host.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn native_preview_interact_delivers_untrusted_host_internal_event_and_rejects_invalid() {
+    use atman_runtime::flow_store::inbox::{
+        DeliveryMode, InboxPayload, SenderIdentity, context_message,
+    };
+    use atman_runtime::message::MessageOrigin;
+    use atman_runtime::preview_store::{
+        PreviewInteractionDelivery, PreviewStore, derive_preview_interaction_request_id,
+    };
+
+    let data = tempfile::tempdir().unwrap();
+    let project_dir = data.path().join("demo-repo");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let preview_store = PreviewStore::from_data_dir(data.path());
+    let project = preview_store
+        .register_project(&project_dir, Some("demo"))
+        .unwrap();
+    preview_store
+        .register_topic(&project.id, "tuner", "Threshold Tuner")
+        .unwrap();
+    let (block, _) = preview_store
+        .push_block(
+            &project.id,
+            "tuner",
+            serde_json::json!({
+                "kind": "markdown",
+                "controls": [{
+                    "action": "tune_threshold",
+                    "label": "Apply Threshold",
+                    "delivery": "at_boundary",
+                    "fields": [{
+                        "name": "threshold",
+                        "kind": "number",
+                        "min": 0.0,
+                        "max": 1.0,
+                        "required": true,
+                    }]
+                }]
+            }),
+        )
+        .unwrap();
+
+    let config = ConfigHub::from_config_dir(data.path().join("config"));
+    std::fs::create_dir_all(config.config_dir().join("commands")).unwrap();
+    std::fs::write(
+        config.config_dir().join("commands/agent.at"),
+        "flow agent(input: string) -> string { contract { invocation { user_message: input } } return input }\n",
+    )
+    .unwrap();
+    std::fs::write(config.config_dir().join("config.toml"), "").unwrap();
+
+    let host = RuntimeHost::default();
+    let (notices, _received) = mpsc::unbounded_channel();
+    let scopes = Arc::new(scopes::Scopes::empty(
+        data.path(),
+        host.clone(),
+        None,
+        Arc::new(prompts::Prompts::new(notices)),
+    ));
+    let flow = scopes
+        .create_session(
+            scopes::SessionSeed {
+                config: config.clone(),
+                project: None,
+                directory: None,
+                prompt_resolver: None,
+            },
+            Uuid::now_v7(),
+            scopes::CreationMode::Deferred,
+        )
+        .await
+        .unwrap();
+    let scope = scopes.open(flow.session_id.0).await.unwrap();
+    let worker = host.flow(&flow).await.unwrap();
+    let (controls_tx, mut controls_rx) = mpsc::unbounded_channel();
+    let forms = Arc::default();
+    let binding = ViewBinding {
+        view_id: Uuid::now_v7(),
+        revision: 1,
+        flow: flow.clone().into(),
+    };
+    let (sender, mut replies) = atman_tui::ControlSender::for_flow(binding, controls_tx);
+
+    // 1. Out-of-range value rejected against PreviewStore schema, returning SubmissionResult(Err).
+    let bad_ticket = sender
+        .send_tracked(TuiControl::PreviewInteract(Box::new(
+            atman_tui::TuiPreviewInteraction {
+                project_id: Some(project.id.clone()),
+                topic_id: "tuner".into(),
+                block_id: Some(block.id.clone()),
+                title: "Stale Client Title".into(),
+                action: "tune_threshold".into(),
+                delivery: PreviewInteractionDelivery::NextTurn,
+                payload: serde_json::json!({ "threshold": 4.2 }),
+            },
+        )))
+        .unwrap()
+        .unwrap();
+    let bad_bound = controls_rx.recv().await.unwrap();
+    scope
+        .tui_control(
+            &worker,
+            bad_bound.ticket.request_id,
+            bad_bound.command,
+            &bad_bound.replies,
+            &forms,
+        )
+        .await
+        .unwrap();
+    let bad_reply = replies.recv().await.unwrap();
+    assert_eq!(bad_reply.ticket, bad_ticket);
+    assert!(matches!(
+        bad_reply.command,
+        TuiCommand::SubmissionResult { result: Err(ref msg) } if msg.contains("<=")
+    ));
+    assert!(worker.snapshot().await.unwrap().pending.is_empty());
+
+    // 2. Valid interaction is accepted as Host Internal preview_interaction with request_id + Watcher origin.
+    let ok_ticket = sender
+        .send_tracked(TuiControl::PreviewInteract(Box::new(
+            atman_tui::TuiPreviewInteraction {
+                project_id: Some(project.id.clone()),
+                topic_id: "tuner".into(),
+                block_id: Some(block.id.clone()),
+                title: "Stale Client Title".into(),
+                action: "tune_threshold".into(),
+                delivery: PreviewInteractionDelivery::NextTurn,
+                payload: serde_json::json!({ "threshold": 0.75 }),
+            },
+        )))
+        .unwrap()
+        .unwrap();
+    let ok_bound = controls_rx.recv().await.unwrap();
+    scope
+        .tui_control(
+            &worker,
+            ok_bound.ticket.request_id,
+            ok_bound.command,
+            &ok_bound.replies,
+            &forms,
+        )
+        .await
+        .unwrap();
+    let ok_reply = replies.recv().await.unwrap();
+    assert_eq!(ok_reply.ticket, ok_ticket);
+    assert!(matches!(
+        ok_reply.command,
+        TuiCommand::SubmissionResult { result: Ok(()) }
+    ));
+
+    let pending = worker.snapshot().await.unwrap().pending;
+    assert_eq!(pending.len(), 1);
+    let envelope = &pending[0];
+    assert_eq!(
+        envelope.request.sender,
+        SenderIdentity::Host(host.generation())
+    );
+    assert_eq!(envelope.request.delivery, DeliveryMode::AtBoundary);
+    assert!(envelope.request.expected_head.is_none());
+    assert_eq!(
+        envelope.request.request_id,
+        derive_preview_interaction_request_id(
+            flow.session_id.0,
+            flow.instance_id.0.0,
+            &block.id,
+            ok_ticket.request_id,
+        )
+    );
+    match &envelope.request.payload {
+        InboxPayload::Internal { kind, content } => {
+            assert_eq!(kind, "preview_interaction");
+            assert_eq!(content["kind"], "preview_interaction");
+            assert_eq!(content["request_id"], ok_ticket.request_id.to_string());
+            assert_eq!(content["project_id"], project.id);
+            assert_eq!(content["topic_id"], "tuner");
+            assert_eq!(content["topic_title"], "Threshold Tuner");
+            assert_eq!(content["block_id"], block.id);
+            assert_eq!(content["action"], "tune_threshold");
+            assert_eq!(content["payload"]["threshold"], 0.75);
+        }
+        other => panic!("expected InboxPayload::Internal, got {other:?}"),
+    }
+    let delivered_message = context_message(envelope, &atman_rt::TurnId::now()).unwrap();
+    assert_eq!(delivered_message.origin, MessageOrigin::Watcher);
+
+    // 3. Archive rejection returns SubmissionResult(Err) so UI never hangs in Sending.
+    let archive_ticket = sender
+        .send_tracked(TuiControl::PreviewInteract(Box::new(
+            atman_tui::TuiPreviewInteraction {
+                project_id: None,
+                topic_id: "tuner".into(),
+                block_id: None,
+                title: "Threshold Tuner".into(),
+                action: "tune_threshold".into(),
+                delivery: PreviewInteractionDelivery::NextTurn,
+                payload: serde_json::json!({}),
+            },
+        )))
+        .unwrap()
+        .unwrap();
+    let archive_bound = controls_rx.recv().await.unwrap();
+    reject_archive_control(archive_bound.command, &archive_bound.replies);
+    let archive_reply = replies.recv().await.unwrap();
+    assert_eq!(archive_reply.ticket, archive_ticket);
+    assert!(matches!(
+        archive_reply.command,
+        TuiCommand::SubmissionResult { result: Err(_) }
+    ));
+
+    host.shutdown().await.unwrap();
+}

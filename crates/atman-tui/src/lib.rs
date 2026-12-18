@@ -257,6 +257,7 @@ pub enum TuiControl {
     },
     ReadRemoteToolOutput(window::output_panel::remote::Read),
     Submit(TuiSubmission),
+    PreviewInteract(Box<TuiPreviewInteraction>),
     UpdateTrust(atman_runtime::trust::TrustConfig),
     EditRemoteComposer(atman_proto::composer::SetComposerPreferenceRequest),
     SearchRemoteModels {
@@ -902,6 +903,31 @@ impl ProjectMutation {
             | Self::SetArchived { fingerprint, .. }
             | Self::Delete { fingerprint } => fingerprint,
         }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TuiPreviewInteraction {
+    pub project_id: Option<String>,
+    pub topic_id: String,
+    pub block_id: Option<String>,
+    pub title: String,
+    pub action: String,
+    pub delivery: atman_runtime::preview_store::PreviewInteractionDelivery,
+    pub payload: serde_json::Value,
+}
+
+impl TuiPreviewInteraction {
+    /// Legacy chat-text envelope fallback for older remote daemons without `flow.preview_interact`.
+    pub fn to_legacy_submission(&self) -> TuiSubmission {
+        form_modal::preview_controls::format_interaction_submission_parts(
+            &self.topic_id,
+            self.block_id.as_deref(),
+            &self.title,
+            &self.action,
+            self.delivery,
+            self.payload.clone(),
+        )
     }
 }
 

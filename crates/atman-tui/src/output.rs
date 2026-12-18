@@ -943,6 +943,11 @@ impl LayoutCache {
         self.pending_layout.insert(index);
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_layout_dirty(&self, index: usize) -> bool {
+        self.pending_layout.contains(&index)
+    }
+
     pub(crate) fn mark_paint_dirty(&mut self, index: usize) {
         self.pending_paint.insert(index);
     }

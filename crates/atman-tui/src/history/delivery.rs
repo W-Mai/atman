@@ -73,11 +73,7 @@ pub(crate) fn preview_interaction_delivery(text: &str) -> Option<OutputItem> {
         .get("action")
         .and_then(Value::as_str)
         .unwrap_or("interact");
-    let topic = parsed
-        .get("title")
-        .or_else(|| parsed.get("topic_id"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let topic = non_empty_field(&parsed, &["topic_title", "title", "topic_id"]);
     let payload = parsed
         .get("payload")
         .and_then(|v| serde_json::to_string_pretty(v).ok())
@@ -183,6 +179,18 @@ fn short_id(value: Option<&Value>) -> String {
         .and_then(Value::as_str)
         .map(|id| id.chars().take(8).collect())
         .unwrap_or_default()
+}
+
+fn non_empty_field<'a>(value: &'a Value, keys: &[&str]) -> &'a str {
+    keys.iter()
+        .find_map(|key| {
+            value
+                .get(*key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("")
 }
 
 fn joined(parts: &[&str]) -> String {
@@ -338,25 +346,11 @@ fn native(envelope: &Value) -> Option<Card> {
             let action = content
                 .get("action")
                 .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
                 .unwrap_or("interact");
-            let topic = content
-                .get("topic_title")
-                .or_else(|| content.get("topic_id"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let payload = content
-                .get("payload")
-                .and_then(|v| serde_json::to_string_pretty(v).ok())
-                .unwrap_or_else(|| "{}".into());
-            let body = if payload == "{}" {
-                if topic.is_empty() {
-                    action.to_owned()
-                } else {
-                    format!("Topic: {topic}")
-                }
-            } else {
-                payload
-            };
+            let topic = non_empty_field(content, &["topic_title", "title", "topic_id"]);
+            let body = format_preview_payload_body(content.get("payload"), topic, action);
             Some(Card {
                 kind: DeliveryKind::Preview,
                 label: joined(&["preview", action, topic]),
@@ -422,6 +416,46 @@ fn native(envelope: &Value) -> Option<Card> {
             }
         }
         _ => None,
+    }
+}
+
+fn format_preview_payload_body(payload: Option<&Value>, topic: &str, action: &str) -> String {
+    match payload {
+        Some(Value::Object(map)) if !map.is_empty() => map
+            .iter()
+            .map(|(key, val)| format!("{key}: {}", format_preview_payload_value(val)))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Some(Value::Object(_)) | None | Some(Value::Null) => {
+            if topic.is_empty() {
+                action.to_owned()
+            } else {
+                format!("Topic: {topic}")
+            }
+        }
+        Some(other) => serde_json::to_string_pretty(other).unwrap_or_else(|_| other.to_string()),
+    }
+}
+
+fn format_preview_payload_value(val: &Value) -> String {
+    match val {
+        Value::Null => "null".into(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => s.clone(),
+        Value::Array(arr)
+            if arr
+                .iter()
+                .all(|item| matches!(item, Value::String(_) | Value::Number(_) | Value::Bool(_))) =>
+        {
+            arr.iter()
+                .map(format_preview_payload_value)
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+        Value::Array(_) | Value::Object(_) => {
+            serde_json::to_string(val).unwrap_or_else(|_| "{}".into())
+        }
     }
 }
 
@@ -692,9 +726,13 @@ pub(crate) mod tests {
                         "data": {
                             "content": {
                                 "kind": "preview_interaction",
+                                "request_id": "019c0000-0000-7000-8000-000000000001",
+                                "project_id": "proj-1",
+                                "block_id": "blk_1",
+                                "topic_id": "tuning",
                                 "topic_title": "Tuning",
                                 "action": "apply",
-                                "payload": {"temp": 0.8}
+                                "payload": {"temp": 0.8, "tags": ["tui", "web"]}
                             }
                         }
                     }
@@ -704,7 +742,45 @@ pub(crate) mod tests {
         let (kind, label, _, body) = parts(native_delivery_item(&internal_env).unwrap());
         assert_eq!(kind, DeliveryKind::Preview);
         assert_eq!(label, "preview · apply · Tuning");
-        assert!(body.contains("0.8"));
+        assert_eq!(body, "temp: 0.8\ntags: tui, web");
+        assert!(!body.contains("request_id"));
+        assert!(!body.contains("project_id"));
+        assert!(!body.contains("block_id"));
+
+        // Blank/whitespace topic_title must fall back to topic_id cleanly in both native & legacy parsers.
+        let blank_native_env = format!(
+            "Runtime inbox delivery.\n{}",
+            serde_json::json!({
+                "accepted_at": "2026-12-18T00:00:00Z",
+                "request": {
+                    "payload": {
+                        "kind": "internal",
+                        "data": {
+                            "content": {
+                                "kind": "preview_interaction",
+                                "topic_id": "tuner",
+                                "topic_title": "   ",
+                                "action": "apply",
+                                "payload": {}
+                            }
+                        }
+                    }
+                }
+            })
+        );
+        let (kind, label, _, body) = parts(native_delivery_item(&blank_native_env).unwrap());
+        assert_eq!(kind, DeliveryKind::Preview);
+        assert_eq!(label, "preview · apply · tuner");
+        assert_eq!(body, "Topic: tuner");
+
+        let blank_legacy = preview_interaction_delivery(
+            r#"{"type":"preview_interaction","topic_id":"release","title":"   ","action":"ship","payload":{}}"#,
+        )
+        .expect("legacy preview interaction with blank title");
+        let (kind, label, _, body) = parts(blank_legacy);
+        assert_eq!(kind, DeliveryKind::Preview);
+        assert_eq!(label, "preview · ship · release");
+        assert_eq!(body, "Topic: release");
 
         let watcher_env = format!(
             "Runtime inbox delivery.\n{}",

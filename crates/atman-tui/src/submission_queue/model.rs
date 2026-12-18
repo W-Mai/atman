@@ -94,7 +94,11 @@ impl QueueItem {
         match self {
             Self::Session(value) => value.text.clone(),
             Self::Instance { entry, .. } => payload_text(&entry.envelope.request.payload),
-            Self::Remote { page, index, .. } => page.items[*index].text.clone(),
+            Self::Remote { page, index, .. } => {
+                let text = &page.items[*index].text;
+                atman_runtime::preview_store::format_preview_interaction_summary_str(text)
+                    .unwrap_or_else(|| text.clone())
+            }
         }
     }
 
@@ -123,11 +127,12 @@ impl QueueItem {
                     DeliveryMode::Redirect => "redirect",
                 }
             }
-            Self::Instance { entry, .. } => match entry.envelope.request.payload {
+            Self::Instance { entry, .. } => match &entry.envelope.request.payload {
                 InboxPayload::Redirect { .. } => "redirect",
                 InboxPayload::Watcher { .. } | InboxPayload::ProcessEvent { .. } => "watch",
                 InboxPayload::FlowEvent { .. } | InboxPayload::Interjection { .. } => "peer",
                 InboxPayload::Timer { .. } => "timer",
+                InboxPayload::Internal { kind, .. } if kind == "preview_interaction" => "preview",
                 _ => "internal",
             },
             Self::Remote { page, index, .. } => match page.items[*index].delivery {
@@ -876,16 +881,33 @@ pub(crate) fn payload_text(payload: &InboxPayload) -> String {
         _ => None,
     };
     if let Some(body) = body {
-        return body
+        let authored = body
             .presentation
             .as_ref()
-            .map_or_else(|| body.text.clone(), |p| p.prompt.clone());
+            .map_or_else(|| body.text.as_str(), |p| p.prompt.as_str());
+        if let Some(summary) =
+            atman_runtime::preview_store::format_preview_interaction_summary_str(authored)
+        {
+            return summary;
+        }
+        return authored.to_owned();
     }
     match payload {
-        InboxPayload::Interjection { text } | InboxPayload::GoalContinuation { text, .. } => {
-            text.clone()
+        InboxPayload::Interjection { text } => {
+            atman_runtime::preview_store::format_preview_interaction_summary_str(text)
+                .unwrap_or_else(|| text.clone())
         }
+        InboxPayload::GoalContinuation { text, .. } => text.clone(),
         InboxPayload::GoalResume { objective, .. } => objective.clone(),
+        InboxPayload::Internal { kind, content } if kind == "preview_interaction" => {
+            atman_runtime::preview_store::format_preview_interaction_summary(content)
+                .unwrap_or_else(|| {
+                    content
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| content.to_string())
+                })
+        }
         InboxPayload::Watcher { content, .. }
         | InboxPayload::FlowEvent { content, .. }
         | InboxPayload::ProcessEvent { content, .. }

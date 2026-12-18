@@ -73,6 +73,7 @@ fn durable(command: &TuiControl) -> bool {
         TuiControl::Submit(submission) => {
             submission.control_command().map(str::trim) != Some(":suggest")
         }
+        TuiControl::PreviewInteract(_) => true,
         _ => true,
     }
 }

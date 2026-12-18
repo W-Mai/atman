@@ -77,6 +77,9 @@ fn kind(payload: &InboxPayload) -> &str {
         InboxPayload::Watcher { .. } => "Watcher",
         InboxPayload::ProcessEvent { .. } => "Process event",
         InboxPayload::Timer { .. } => "Timer",
+        InboxPayload::Internal { kind, .. } if kind == "preview_interaction" => {
+            "Preview interaction"
+        }
         InboxPayload::Internal { .. } => "Internal",
     }
 }
