@@ -2809,8 +2809,16 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       connectionState.textContent = "Connected";
       auth.node.close();
       refreshDirectory();
-      const lastSession = saved("session");
-      if (lastSession !== undefined) void selectSession(lastSession);
+      const requestedSession = (() => {
+        const raw = new URLSearchParams(location.search).get("session")?.trim();
+        if (!raw || !/^[0-9a-fA-F-]{36}$/.test(raw)) return undefined;
+        const nextUrl = new URL(location.href);
+        nextUrl.searchParams.delete("session");
+        window.history.replaceState(window.history.state, "", nextUrl.pathname + nextUrl.search + nextUrl.hash);
+        return raw;
+      })();
+      const initialSession = requestedSession ?? saved("session");
+      if (initialSession !== undefined) void selectSession(initialSession);
     } catch (error) {
       if (attempt !== connectionRevision) return;
       connectionState.textContent = "Disconnected";

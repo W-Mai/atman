@@ -50,7 +50,7 @@ export type PreviewControlSpec = Readonly<{
 }>;
 
 const VALID_ID = /^[A-Za-z0-9_-]{1,128}$/;
-const VALID_ACTION = /^[a-z][a-z0-9_-]{0,63}$/;
+const VALID_ACTION = /^[A-Za-z0-9_.-]{1,64}$/;
 const ALLOWED_FIELD_KINDS = new Set<PreviewFieldKind>(["confirm", "single_select", "multi_select", "text", "number"]);
 
 /** Extract validated declarative `controls` from a `PreviewBlockDto.payload`. */
@@ -309,24 +309,48 @@ export function splitUnifiedDiff(patchText: string): DiffFileSection[] {
 const BLOCK_CACHE_LIMIT = 48;
 const blockCache = new Map<string, Dtos["FlowPreviewBlockResponse"]>();
 
-export function previewCacheKey(ref: Pick<PreviewBlockRef, "projectId" | "topicId" | "blockId">): string {
-  return `${ref.projectId}/${ref.topicId}/${ref.blockId}`;
+export function previewCacheKey(
+  ref: Pick<PreviewBlockRef, "projectId" | "topicId" | "blockId">,
+  scope?: string,
+): string {
+  const base = `${ref.projectId}/${ref.topicId}/${ref.blockId}`;
+  return scope ? `${scope}::${base}` : base;
 }
 
-export function getCachedPreviewBlock(ref: Pick<PreviewBlockRef, "projectId" | "topicId" | "blockId">): Dtos["FlowPreviewBlockResponse"] | undefined {
-  return blockCache.get(previewCacheKey(ref));
+export function getCachedPreviewBlock(
+  ref: Pick<PreviewBlockRef, "projectId" | "topicId" | "blockId">,
+  scope?: string,
+): Dtos["FlowPreviewBlockResponse"] | undefined {
+  return blockCache.get(previewCacheKey(ref, scope));
 }
 
 export function setCachedPreviewBlock(
   ref: Pick<PreviewBlockRef, "projectId" | "topicId" | "blockId">,
   value: Dtos["FlowPreviewBlockResponse"],
+  scope?: string,
 ): void {
-  const key = previewCacheKey(ref);
+  const key = previewCacheKey(ref, scope);
   blockCache.delete(key);
   blockCache.set(key, value);
   if (blockCache.size > BLOCK_CACHE_LIMIT) {
     const oldest = blockCache.keys().next().value;
     if (oldest !== undefined) blockCache.delete(oldest);
+  }
+}
+
+export function invalidateCachedPreviewBlock(
+  ref: Pick<PreviewBlockRef, "projectId" | "topicId" | "blockId">,
+  scope?: string,
+): void {
+  if (scope !== undefined) {
+    blockCache.delete(previewCacheKey(ref, scope));
+    return;
+  }
+  const suffix = `${ref.projectId}/${ref.topicId}/${ref.blockId}`;
+  for (const key of Array.from(blockCache.keys())) {
+    if (key === suffix || key.endsWith(`::${suffix}`)) {
+      blockCache.delete(key);
+    }
   }
 }
 
@@ -387,7 +411,7 @@ export function mountHtmlPreviewStage(
       return;
     }
     if (data.type === "interact") {
-      const reqId = typeof data.reqId === "number" ? data.reqId : 0;
+      const reqId = typeof data.reqId === "string" || typeof data.reqId === "number" ? data.reqId : "";
       const action = typeof data.action === "string" ? data.action : "";
       const payload = data.payload && typeof data.payload === "object" && !Array.isArray(data.payload)
         ? (data.payload as Record<string, JsonValue>)
@@ -397,7 +421,7 @@ export function mountHtmlPreviewStage(
           type: "interact_ack",
           reqId,
           ok: false,
-          error: "Interactive controls are not enabled on this preview block.",
+          error: "Interactive controls are only active inline inside a live session conversation.",
         });
         return;
       }

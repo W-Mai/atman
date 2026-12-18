@@ -1,9 +1,10 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import type { Dtos } from "../src/index.ts";
+  import type { Dtos, JsonValue } from "../src/index.ts";
   import PreviewBlockView from "./PreviewBlockView.svelte";
   import {
     getCachedPreviewBlock,
+    invalidateCachedPreviewBlock,
     setCachedPreviewBlock,
     type InteractPreviewBlock,
     type PreviewBlockRef,
@@ -78,6 +79,46 @@
   });
   const heading = $derived(payloadTitle ?? ref.title ?? loaded?.topic_title ?? ref.topicId);
   const kind = $derived(loaded?.block.kind ?? ref.kind ?? "preview");
+
+  function isStaleTokenError(err: unknown): boolean {
+    const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+    return msg.includes("capability token") || msg.includes("interaction_token") || msg.includes("expired");
+  }
+
+  async function handleInteract(
+    action: string,
+    payload: Readonly<Record<string, JsonValue>>,
+  ): Promise<Dtos["FlowPreviewInteractResponse"]> {
+    if (!interact || !loaded?.interaction_token) {
+      throw new Error("Interactive controls are only active inline inside a live session conversation.");
+    }
+    try {
+      return await interact({
+        projectId: ref.projectId,
+        topicId: ref.topicId,
+        blockId: ref.blockId,
+        interactionToken: loaded.interaction_token,
+        action,
+        payload,
+      });
+    } catch (err) {
+      if (!isStaleTokenError(err)) throw err;
+      invalidateCachedPreviewBlock(ref);
+      const controller = new AbortController();
+      const refreshed = await read(ref.projectId, ref.topicId, ref.blockId, controller.signal);
+      setCachedPreviewBlock(ref, refreshed);
+      loaded = refreshed;
+      if (!refreshed.interaction_token) throw err;
+      return await interact({
+        projectId: ref.projectId,
+        topicId: ref.topicId,
+        blockId: ref.blockId,
+        interactionToken: refreshed.interaction_token,
+        action,
+        payload,
+      });
+    }
+  }
 </script>
 
 <section class="preview-card" aria-label={`Preview: ${heading}`} {@attach watch}>
@@ -102,17 +143,7 @@
         block={loaded.block}
         title={heading}
         interactionToken={token}
-        oninteract={interact && token
-          ? (action, payload) =>
-              interact({
-                projectId: ref.projectId,
-                topicId: ref.topicId,
-                blockId: ref.blockId,
-                interactionToken: token,
-                action,
-                payload,
-              })
-          : undefined}
+        oninteract={interact && token ? handleInteract : undefined}
       />
     {:else if error}
       <div class="preview-card-status error" role="status">{error}</div>

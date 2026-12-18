@@ -871,8 +871,13 @@ pub fn validate_preview_interaction(
         .iter()
         .find(|c| c.action == action.trim())
         .ok_or_else(|| {
+            let allowed = controls
+                .iter()
+                .map(|c| c.action.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
             PreviewStoreError::invalid(format!(
-                "Action `{action}` is not permitted by this preview block's controls"
+                "Action `{action}` is not permitted by this preview block's controls (allowed: {allowed})"
             ))
         })?;
     let obj = payload.as_object().ok_or_else(|| {

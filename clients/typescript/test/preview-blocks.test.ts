@@ -3,6 +3,8 @@ import { readDiagramPalette } from "../web/diagram-renderer.ts";
 import {
   decodePreviewImageBlob,
   getCachedPreviewBlock,
+  invalidateCachedPreviewBlock,
+  mountHtmlPreviewStage,
   parseBlockControls,
   previewBlockRef,
   setCachedPreviewBlock,
@@ -102,6 +104,8 @@ test("decodePreviewImageBlob enforces safe image MIME types and cache round-trip
   };
   setCachedPreviewBlock(ref, sample);
   expect(getCachedPreviewBlock(ref)).toEqual(sample);
+  invalidateCachedPreviewBlock(ref);
+  expect(getCachedPreviewBlock(ref)).toBeUndefined();
 });
 
 test("parseBlockControls validates declarative preview.push controls and ignores malformed definitions", () => {
@@ -121,14 +125,108 @@ test("parseBlockControls validates declarative preview.push controls and ignores
         ],
       },
       { action: "apply_params", label: "Duplicate Ignored" },
-      { action: "BadUppercase", label: "Invalid Slug" },
+      { action: "bad action!", label: "Invalid Slug" },
+      { action: "config.apply", label: "Apply Config" },
       { action: "node_click", label: "Select Node" },
     ],
   });
-  expect(controls).toHaveLength(2);
+  expect(controls).toHaveLength(3);
   expect(controls[0]?.action).toBe("apply_params");
   expect(controls[0]?.delivery).toBe("at_boundary");
   expect(controls[0]?.fields.map((f) => f.name)).toEqual(["temperature", "mode", "tags", "dry_run"]);
-  expect(controls[1]?.action).toBe("node_click");
-  expect(controls[1]?.delivery).toBe("next_turn");
+  expect(controls[1]?.action).toBe("config.apply");
+  expect(controls[2]?.action).toBe("node_click");
+  expect(controls[2]?.delivery).toBe("next_turn");
+});
+
+test("mountHtmlPreviewStage echoes string reqId on interact_ack for window.atman.send", async () => {
+  const originalDocument = globalThis.document;
+  const originalLocation = globalThis.location;
+
+  let transferredPort: MessagePort | undefined;
+  let loadHandler: (() => void) | undefined;
+
+  const fakeIframe = {
+    className: "",
+    title: "",
+    src: "",
+    attrs: new Map<string, string>(),
+    setAttribute(name: string, value: string) {
+      this.attrs.set(name, value);
+    },
+    addEventListener(type: string, fn: () => void) {
+      if (type === "load") loadHandler = fn;
+    },
+    contentWindow: {
+      postMessage(msg: unknown, _targetOrigin: string, transfer?: MessagePort[]) {
+        if (msg === "atman-preview-html") {
+          transferredPort = transfer?.[0];
+        }
+      },
+    },
+    remove() {},
+  };
+
+  const fakeContainer = {
+    replaceChildren() {},
+  } as unknown as HTMLElement;
+
+  (globalThis as unknown as Record<string, unknown>).document = {
+    createElement(tag: string) {
+      if (tag === "iframe") return fakeIframe;
+      throw new Error(`unexpected tag ${tag}`);
+    },
+  };
+  (globalThis as unknown as Record<string, unknown>).location = {
+    href: "http://127.0.0.1:49672/",
+  };
+
+  try {
+    const received: { action: string; payload: Record<string, unknown> }[] = [];
+    const stage = mountHtmlPreviewStage(fakeContainer, {
+      fragment: "<button>Ping</button>",
+      dark: true,
+      palette: readDiagramPalette(true),
+      title: "Demo",
+      onInteract: async (action, payload) => {
+        received.push({ action, payload });
+        return { accepted: true, delivery: "next_turn" };
+      },
+    });
+
+    loadHandler?.();
+    expect(transferredPort).toBeDefined();
+
+    const ack = await new Promise<Record<string, unknown>>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("interact_ack timed out")), 1500);
+      transferredPort!.onmessage = (ev) => {
+        const msg = ev.data as Record<string, unknown>;
+        if (msg.type === "interact_ack") {
+          clearTimeout(timer);
+          resolve(msg);
+        }
+      };
+      transferredPort!.postMessage({ type: "ready" });
+      transferredPort!.postMessage({
+        type: "interact",
+        reqId: "req_1",
+        action: "microapp_ping",
+        payload: { clicks: 3 },
+      });
+    });
+
+    expect(received).toEqual([{ action: "microapp_ping", payload: { clicks: 3 } }]);
+    expect(ack).toEqual({
+      type: "interact_ack",
+      reqId: "req_1",
+      ok: true,
+      result: { accepted: true, delivery: "next_turn" },
+    });
+
+    stage.destroy();
+    transferredPort!.close();
+  } finally {
+    (globalThis as unknown as Record<string, unknown>).document = originalDocument;
+    (globalThis as unknown as Record<string, unknown>).location = originalLocation;
+  }
 });

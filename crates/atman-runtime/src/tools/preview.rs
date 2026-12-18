@@ -65,16 +65,21 @@ impl PreviewPush {
         std::path::PathBuf::from(&self.config.project_abs_path)
     }
 
+    fn resolve_data_dir(&self, ctx: &ToolCtx) -> Result<std::path::PathBuf, RuntimeError> {
+        match ctx.runtime_data_dir.as_ref().or(ctx.data_root.as_ref()) {
+            Some(root) => Ok(root.clone()),
+            None => crate::storage::data_dir()
+                .map_err(|e| RuntimeError::ToolFailed(format!("preview.push data_dir: {e}"))),
+        }
+    }
+
     fn resolve_store(
         &self,
         ctx: &ToolCtx,
-    ) -> Result<crate::preview_store::PreviewStore, RuntimeError> {
-        let data_dir = match ctx.runtime_data_dir.as_ref().or(ctx.data_root.as_ref()) {
-            Some(root) => root.clone(),
-            None => crate::storage::data_dir()
-                .map_err(|e| RuntimeError::ToolFailed(format!("preview.push data_dir: {e}")))?,
-        };
-        Ok(crate::preview_store::PreviewStore::from_data_dir(data_dir))
+    ) -> Result<(std::path::PathBuf, crate::preview_store::PreviewStore), RuntimeError> {
+        let data_dir = self.resolve_data_dir(ctx)?;
+        let store = crate::preview_store::PreviewStore::from_data_dir(data_dir.clone());
+        Ok((data_dir, store))
     }
 
     async fn ensure_project(&self, project_path: &str) -> ResolveOutcome<String> {
@@ -217,7 +222,7 @@ impl Tool for PreviewPush {
 
     fn description(&self) -> Option<&str> {
         Some(
-            "Push markdown, mermaid, HTML, image, or diff content to the local preview server for browser review. Use it when the user asks to see a rendered artifact, diagram, diff, or audit page.",
+            "Publish markdown, mermaid, HTML micro-app, image, or diff artifacts directly into the conversation preview stream. Artifacts render inline in Atman Web UI / Mobile, and interactive controls also work in native TUI via `:interact`. For interactive HTML micro-apps, every `action` passed to `window.atman.send(action, payload)` MUST be declared in `controls`. Never direct users to legacy port 65097 or spawn `atman preview serve` for interactive previews.",
         )
     }
 
@@ -237,7 +242,7 @@ impl Tool for PreviewPush {
                 "repo_path": {"type": "string", "description": "Repository path for kind=diff commit mode. Requires commit_sha."},
                 "controls": {
                     "type": "array",
-                    "description": "Optional declarative interactive controls allowing the user (via Web/Mobile micro-app window.atman.send(action, payload), Mermaid node click, or TUI :interact FormModal) to send validated events back into this Flow's durable inbox.",
+                    "description": "Optional declarative interactive controls enabling bidirectional events back into this Flow's durable inbox (inline in Web/Mobile and via `:interact` in TUI). For kind=html, every `action` passed to `window.atman.send(action, payload)` MUST be listed here; `payload` must be a plain object containing all declared `fields` (extra keys are permitted), and `window.atman.send` returns a Promise resolving to `{ accepted, delivery, message_id, request_id }`. For kind=mermaid, declare action `node_click` to enable node clicks.",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -289,40 +294,71 @@ impl Tool for PreviewPush {
             }
 
             let block = build_block(&kind, &content, &args, self.config.max_body_bytes)?;
-            let actions: Vec<Value> = crate::preview_store::extract_block_controls(&block)
-                .into_iter()
-                .map(|c| Value::Str(c.action))
-                .collect();
+            let declared_actions: Vec<String> =
+                crate::preview_store::extract_block_controls(&block)
+                    .into_iter()
+                    .map(|c| c.action)
+                    .collect();
+            let actions: Vec<Value> = declared_actions.iter().cloned().map(Value::Str).collect();
             let interactive = !actions.is_empty();
+            let html_warnings = if kind == "html" {
+                find_undeclared_html_actions(&content, &declared_actions)
+            } else {
+                Vec::new()
+            };
             let project_path = self.resolve_project_path(ctx);
 
             // For the default local preview endpoint, write directly to the shared on-disk
-            // PreviewStore so artifacts render immediately in Web UI / Mobile / standalone
-            // preview serve without requiring a localhost HTTP sidecar to be up first.
+            // PreviewStore so artifacts render immediately inline in Web UI / Mobile and via
+            // `:interact` in native TUI without spawning the legacy read-only `:65097` sidecar.
             if self.is_default_local_url() {
-                let store = self.resolve_store(ctx)?;
+                let (data_dir, store) = self.resolve_store(ctx)?;
                 let hint_slug = self.config.project_hint_slug.as_deref();
                 let (project, saved_topic, saved_block, _pos) = store
                     .push_local_artifact(&project_path, hint_slug, &topic, &title, block)
                     .map_err(|error| RuntimeError::ToolFailed(format!("preview.push: {error}")))?;
-                let preview_url = format!(
-                    "{}/p/{}/t/{}#{}",
-                    self.config.base_url.trim_end_matches('/'),
-                    project.id,
-                    saved_topic.id,
-                    saved_block.id
-                );
-                return Ok(Value::Struct(vec![
+                let web_ui_url = discover_live_web_ui_url(&data_dir, ctx.session_id.as_deref());
+                let preview_url = web_ui_url.clone().unwrap_or_else(|| {
+                    format!(
+                        "atman://preview/{}/{}/{}",
+                        project.id, saved_topic.id, saved_block.id
+                    )
+                });
+                let hint = if interactive {
+                    if web_ui_url.is_some() {
+                        "Rendered inline in Atman Web UI/Mobile (open web_ui_url) or run :interact in TUI. Do not use legacy port 65097."
+                    } else {
+                        "Rendered inline in Atman Web UI/Mobile; in TUI run :interact. Do not use legacy port 65097."
+                    }
+                } else {
+                    "Rendered inline in Atman Web UI/Mobile and stored in PreviewStore."
+                };
+                let mut fields = vec![
                     ("status".into(), Value::Str("ok".into())),
                     ("project_id".into(), Value::Str(project.id)),
                     ("topic_id".into(), Value::Str(saved_topic.id)),
                     ("block_id".into(), Value::Str(saved_block.id)),
                     ("title".into(), Value::Str(saved_topic.title)),
                     ("kind".into(), Value::Str(saved_block.kind)),
+                    ("render_surface".into(), Value::Str("inline".into())),
                     ("url".into(), Value::Str(preview_url)),
                     ("interactive".into(), Value::Bool(interactive)),
                     ("actions".into(), Value::List(actions)),
-                ]));
+                ];
+                if let Some(web_url) = web_ui_url {
+                    fields.push(("web_ui_url".into(), Value::Str(web_url)));
+                }
+                if interactive {
+                    fields.push(("tui_command".into(), Value::Str(":interact".into())));
+                }
+                if !html_warnings.is_empty() {
+                    fields.push((
+                        "warnings".into(),
+                        Value::List(html_warnings.into_iter().map(Value::Str).collect()),
+                    ));
+                }
+                fields.push(("hint".into(), Value::Str(hint.into())));
+                return Ok(Value::Struct(fields));
             }
 
             let project_path_str = project_path.display().to_string();
@@ -427,6 +463,127 @@ fn is_connection_refused(e: &reqwest::Error) -> bool {
         || msg.contains("connection refused")
         || msg.contains("tcp connect error")
         || e.is_connect()
+}
+
+#[derive(serde::Deserialize)]
+struct LiveHostRecord {
+    generation: uuid::Uuid,
+    process_id: u32,
+    #[serde(default)]
+    role: String,
+    endpoint: std::net::SocketAddr,
+    #[serde(default)]
+    sessions: Vec<uuid::Uuid>,
+}
+
+fn host_lease_is_held(lock_path: &std::path::Path) -> bool {
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(lock_path)
+    else {
+        return false;
+    };
+    matches!(
+        crate::platform::ExclusiveFileLease::try_acquire(file),
+        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock
+    )
+}
+
+/// Discover a live local Atman Web UI endpoint from `<data_dir>/run/hosts/*.json` whose lease
+/// is currently held. Prefers the host owning `session_id`, then a running daemon, then the
+/// newest live host.
+fn discover_live_web_ui_url(
+    data_dir: &std::path::Path,
+    session_id: Option<&str>,
+) -> Option<String> {
+    let root = data_dir.join("run").join("hosts");
+    let entries = std::fs::read_dir(&root).ok()?;
+    let target_session = session_id.and_then(|raw| uuid::Uuid::parse_str(raw.trim()).ok());
+    let mut candidates: Vec<(u8, uuid::Uuid, std::net::SocketAddr)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "lock") {
+            continue;
+        }
+        let Some(generation) = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        else {
+            continue;
+        };
+        if !host_lease_is_held(&path) {
+            continue;
+        }
+        let json_path = root.join(format!("{generation}.json"));
+        let Ok(bytes) = std::fs::read(&json_path) else {
+            continue;
+        };
+        if bytes.len() > 1024 * 1024 {
+            continue;
+        }
+        let Ok(record) = serde_json::from_slice::<LiveHostRecord>(&bytes) else {
+            continue;
+        };
+        if record.generation != generation
+            || record.process_id == 0
+            || !record.endpoint.ip().is_loopback()
+            || record.endpoint.port() == 0
+        {
+            continue;
+        }
+        let priority = if target_session.is_some_and(|sid| record.sessions.contains(&sid)) {
+            3
+        } else if record.role == "daemon" {
+            2
+        } else {
+            1
+        };
+        candidates.push((priority, record.generation, record.endpoint));
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let (_, _, endpoint) = candidates.into_iter().next()?;
+    let base = format!("http://{endpoint}/");
+    Some(match target_session {
+        Some(sid) => format!("{base}?session={sid}"),
+        None => base,
+    })
+}
+
+/// Detect literal `window.atman.send('action', ...)` calls in an HTML fragment that are not
+/// declared in `controls`, so the model immediately sees and fixes mismatched action names.
+fn find_undeclared_html_actions(html: &str, declared: &[String]) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let needle = "atman.send(";
+    let mut rest = html;
+    while let Some(pos) = rest.find(needle) {
+        rest = &rest[pos + needle.len()..];
+        let trimmed = rest.trim_start();
+        let Some(quote) = trimmed.bytes().next().filter(|b| *b == b'\'' || *b == b'"') else {
+            continue;
+        };
+        let after_quote = &trimmed[1..];
+        let Some(end) = after_quote.bytes().position(|b| b == quote) else {
+            continue;
+        };
+        let action = after_quote[..end].trim();
+        if action.is_empty() || action.len() > 64 {
+            continue;
+        }
+        if !declared.iter().any(|d| d == action) && seen.insert(action.to_owned()) {
+            let allowed = if declared.is_empty() {
+                "none declared".to_owned()
+            } else {
+                declared.join(", ")
+            };
+            warnings.push(format!(
+                "HTML calls window.atman.send('{action}', ...) but '{action}' is not in controls (declared: {allowed}); add it to controls or clicks will be rejected."
+            ));
+        }
+    }
+    warnings
 }
 
 fn build_block(
@@ -1053,6 +1210,12 @@ mod tests {
         assert_eq!(get("topic_id"), "inline-arch");
         assert_eq!(get("title"), "Architecture Overview");
         assert_eq!(get("kind"), "mermaid");
+        assert_eq!(get("render_surface"), "inline");
+        assert!(
+            get("url").starts_with("atman://preview/"),
+            "without a live host, url should not point to dead :65097; got {}",
+            get("url")
+        );
 
         let store = crate::preview_store::PreviewStore::from_data_dir(data_dir.path());
         let (topic, block) = store
@@ -1062,5 +1225,81 @@ mod tests {
         assert_eq!(topic.title, "Architecture Overview");
         assert_eq!(block.kind, "mermaid");
         assert_eq!(block.payload["source"], "graph TD; A-->B");
+    }
+
+    #[tokio::test]
+    async fn default_local_push_discovers_live_web_ui_url_and_warns_on_undeclared_html_action() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let hosts_dir = data_dir.path().join("run").join("hosts");
+        std::fs::create_dir_all(&hosts_dir).unwrap();
+        let session_id = uuid::Uuid::now_v7();
+        let generation = uuid::Uuid::now_v7();
+        let lock_file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(hosts_dir.join(format!("{generation}.lock")))
+            .unwrap();
+        let _lease = crate::platform::ExclusiveFileLease::try_acquire(lock_file).unwrap();
+        std::fs::write(
+            hosts_dir.join(format!("{generation}.json")),
+            serde_json::json!({
+                "generation": generation,
+                "process_id": std::process::id(),
+                "role": "tui",
+                "presentation": "attached",
+                "endpoint": "127.0.0.1:49672",
+                "sessions": [session_id],
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let tool = PreviewPush::new(PreviewConfig::default());
+        let mut ctx = ToolCtx::new();
+        ctx.runtime_data_dir = Some(data_dir.path().to_path_buf());
+        ctx.fs_access.workspace = Some(workspace.path().to_path_buf());
+        ctx.session_id = Some(session_id.to_string());
+
+        let args = ToolArgs {
+            positional: vec![
+                Value::Str("microapp".into()),
+                Value::Str("Microapp Demo".into()),
+                Value::Str(
+                    r#"<button onclick="window.atman.send('undeclared_ping', {})">Ping</button>"#
+                        .into(),
+                ),
+            ],
+            named: vec![
+                ("kind".into(), Value::Str("html".into())),
+                (
+                    "controls".into(),
+                    Value::List(vec![Value::Struct(vec![
+                        ("action".into(), Value::Str("declared_ping".into())),
+                        ("label".into(), Value::Str("Ping".into())),
+                    ])]),
+                ),
+            ],
+        };
+        let result = tool.call(args, &ctx).await.unwrap();
+        let Value::Struct(fields) = result else {
+            panic!("expected struct");
+        };
+        let get = |name: &str| match &fields.iter().find(|(k, _)| k == name).unwrap().1 {
+            Value::Str(s) => s.clone(),
+            other => panic!("expected string for {name}, got {other:?}"),
+        };
+        let expected_url = format!("http://127.0.0.1:49672/?session={session_id}");
+        assert_eq!(get("url"), expected_url);
+        assert_eq!(get("web_ui_url"), expected_url);
+        assert_eq!(get("tui_command"), ":interact");
+        let warnings = match &fields.iter().find(|(k, _)| k == "warnings").unwrap().1 {
+            Value::List(items) => items.clone(),
+            other => panic!("expected warnings list, got {other:?}"),
+        };
+        assert_eq!(warnings.len(), 1);
+        assert!(matches!(&warnings[0], Value::Str(s) if s.contains("undeclared_ping")));
     }
 }

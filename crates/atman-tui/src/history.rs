@@ -2812,6 +2812,45 @@ mod tests {
     }
 
     #[test]
+    fn preview_push_card_shows_title_interact_hint_and_web_ui_url() {
+        use crate::app::SummaryTone::Accent;
+        let input = serde_json::json!({
+            "topic": "microapp-demo",
+            "title": "Microapp Demo",
+            "kind": "html",
+            "controls": [{"action": "microapp_ping", "label": "Ping"}]
+        });
+        let output = serde_json::json!({
+            "status": "ok",
+            "project_id": "atman-1234abcd",
+            "topic_id": "microapp-demo",
+            "block_id": "blk_019abc",
+            "title": "Microapp Demo",
+            "kind": "html",
+            "interactive": true,
+            "actions": ["microapp_ping", "microapp_form"],
+            "web_ui_url": "http://127.0.0.1:49672/?session=01a284fe-5ac1-7390-9f93-e473f1355e33",
+            "tui_command": ":interact"
+        });
+        let (glyph, heading, subject, tone, right, rows) =
+            card_parts("preview.push", input.clone(), output.clone());
+        assert_eq!(
+            (glyph.as_str(), heading.as_str(), subject.as_str(), tone),
+            ("▣", "preview", "Microapp Demo", Accent)
+        );
+        assert_eq!(text_of(&right), "html · interactive");
+        assert_eq!(
+            rows.iter().map(text_of).collect::<Vec<_>>(),
+            [
+                "topic    microapp-demo · blk_019abc",
+                "actions  microapp_ping, microapp_form  ·  run :interact",
+                "web ui   http://127.0.0.1:49672/?session=01a284fe-5ac1-7390-9f93-e473f1355e33",
+            ]
+        );
+        assert_card_widths("preview.push", input, output);
+    }
+
+    #[test]
     fn credentials_in_urls_and_typed_answers_are_not_drawn() {
         // A secret query value is hidden in the card subject, the login too.
         let input = serde_json::json!({"url": "https://u:pw@x.test/a?token=abc123&page=2"});

@@ -173,6 +173,14 @@ function renderBlock(block) {
   head.append(actions);
   section.append(head);
   const body = el('div', 'block-body');
+  if (Array.isArray(block.payload?.controls) && block.payload.controls.length > 0) {
+    const notice = el(
+      'div',
+      'diagram-toolbar',
+      '◇ Read-only standalone preview · Interactive controls & window.atman.send run inline in Atman Web UI / Mobile or TUI (:interact)',
+    );
+    body.append(notice);
+  }
   if (block.kind === 'markdown') {
     const rendered = el('article', 'markdown');
     rendered.innerHTML = block.rendered_html || '';

@@ -61,21 +61,24 @@
   const htmlFragment = $derived(block.kind === "html" && typeof payload.fragment === "string" ? payload.fragment : "");
   const htmlInlineHeight = $derived(
     htmlTall
-      ? "min(68vh, 44rem)"
+      ? "min(72vh, 48rem)"
       : htmlMeasuredHeight
-        ? `${Math.max(140, Math.min(380, htmlMeasuredHeight + 8))}px`
-        : "16rem",
+        ? `${Math.max(150, Math.min(520, htmlMeasuredHeight + 12))}px`
+        : "18rem",
   );
   const diffPatch = $derived(block.kind === "diff" && typeof payload.patch_text === "string" ? payload.patch_text : "");
   const diffFiles = $derived(diffPatch ? splitUnifiedDiff(diffPatch) : []);
   const activeDiff = $derived(diffFiles[Math.min(diffFileIndex, Math.max(0, diffFiles.length - 1))]);
   const controls = $derived(parseBlockControls(payload));
   const interactive = $derived(controls.length > 0 && Boolean(interactionToken) && Boolean(oninteract));
-  const hasFieldControls = $derived(controls.some((ctrl) => ctrl.fields.length > 0));
   const mermaidNodeClick = $derived(interactive && controls.some((ctrl) => ctrl.action === "node_click"));
+  const quickControls = $derived(
+    controls.filter((ctrl) => ctrl.fields.length === 0 && !(block.kind === "mermaid" && ctrl.action === "node_click")),
+  );
+  const formControls = $derived(controls.filter((ctrl) => ctrl.fields.length > 0));
 
-  let selectedControlIdx = $state(0);
-  const activeControl = $derived(controls[Math.min(selectedControlIdx, Math.max(0, controls.length - 1))]);
+  let selectedFormIdx = $state(0);
+  const activeFormControl = $derived(formControls[Math.min(selectedFormIdx, Math.max(0, formControls.length - 1))]);
   let fieldValues = $state<Record<string, JsonValue>>({});
   let sendingAction = $state<string>();
   let interactionNotice = $state<{ tone: "ok" | "error"; text: string }>();
@@ -116,7 +119,7 @@
     actionPayload: Readonly<Record<string, JsonValue>>,
   ): Promise<Dtos["FlowPreviewInteractResponse"]> {
     if (!oninteract || !interactionToken) {
-      throw new Error("Interactive controls are unavailable for this block.");
+      throw new Error("Interactive controls are only active inline inside a live session conversation.");
     }
     sendingAction = action;
     interactionNotice = undefined;
@@ -404,139 +407,144 @@
   {/if}
 
   {#if interactive}
-    {@const pureNodeClick = block.kind === "mermaid" && controls.length === 1 && controls[0]?.action === "node_click" && controls[0].fields.length === 0}
     <div class="preview-controls-bar" role="region" aria-label="Interactive preview controls">
-      {#if pureNodeClick}
-        <span class="controls-hint">◇ Click a diagram node to send it to the Flow</span>
-      {:else if !hasFieldControls}
+      {#if mermaidNodeClick || quickControls.length > 0}
         <div class="controls-quick-actions">
-          {#each controls as ctrl (ctrl.action)}
-            {#if !(block.kind === "mermaid" && ctrl.action === "node_click")}
-              <button
-                type="button"
-                class="control-submit"
-                disabled={sendingAction !== undefined}
-                onclick={() => submitDeclaredControl(ctrl)}
-              >
-                ▸ {sendingAction === ctrl.action ? "Sending…" : ctrl.label}
-              </button>
-            {/if}
+          {#if mermaidNodeClick}
+            <span class="controls-hint">◇ Click a diagram node to send it to the Flow</span>
+          {/if}
+          {#each quickControls as ctrl (ctrl.action)}
+            <button
+              type="button"
+              class="control-submit"
+              disabled={sendingAction !== undefined}
+              onclick={() => submitDeclaredControl(ctrl)}
+            >
+              ▸ {sendingAction === ctrl.action ? "Sending…" : ctrl.label}
+            </button>
           {/each}
         </div>
-      {:else if activeControl}
-        {#if controls.length > 1}
-          <div class="controls-tabs" role="tablist" aria-label="Preview actions">
-            {#each controls as ctrl, idx (ctrl.action)}
-              <button
-                type="button"
-                role="tab"
-                aria-selected={selectedControlIdx === idx}
-                onclick={() => { selectedControlIdx = idx; interactionNotice = undefined; }}
-              >
-                {ctrl.label}
-              </button>
-            {/each}
-          </div>
-        {/if}
-        <form
-          class="controls-form"
-          onsubmit={(e) => {
-            e.preventDefault();
-            submitDeclaredControl(activeControl);
-          }}
-        >
-          {#each activeControl.fields as field (field.name)}
-            {@const key = fieldKey(activeControl.action, field.name)}
-            {@const labelText = field.label ?? field.name}
-            <div class="control-field" data-field-kind={field.kind}>
-              {#if field.kind === "confirm"}
-                <label class="control-check">
-                  <input
-                    type="checkbox"
-                    checked={fieldValues[key] === true}
-                    onchange={(e) => { fieldValues[key] = e.currentTarget.checked; }}
-                  />
-                  <span>{labelText}</span>
-                </label>
-              {:else if field.kind === "single_select"}
-                <label class="control-label">
-                  <span>{labelText}</span>
-                  <select
-                    value={typeof fieldValues[key] === "string" ? (fieldValues[key] as string) : (field.options[0] ?? "")}
-                    onchange={(e) => { fieldValues[key] = e.currentTarget.value; }}
-                  >
-                    {#each field.options as opt (opt)}
-                      <option value={opt}>{opt}</option>
-                    {/each}
-                  </select>
-                </label>
-              {:else if field.kind === "multi_select"}
-                {@const selectedList = Array.isArray(fieldValues[key]) ? (fieldValues[key] as JsonValue[]) : []}
-                <div class="control-multi" role="group" aria-label={labelText}>
-                  <span class="control-caption">{labelText}</span>
-                  <div class="control-chips">
-                    {#each field.options as opt (opt)}
-                      <button
-                        type="button"
-                        aria-pressed={selectedList.includes(opt)}
-                        onclick={() => toggleMultiOption(activeControl.action, field, opt)}
-                      >
-                        {opt}
-                      </button>
-                    {/each}
+      {/if}
+      {#if activeFormControl}
+        <div class="controls-form-section">
+          {#if formControls.length > 1}
+            <div class="controls-tabs" role="tablist" aria-label="Preview forms">
+              {#each formControls as ctrl, idx (ctrl.action)}
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={selectedFormIdx === idx}
+                  onclick={() => { selectedFormIdx = idx; interactionNotice = undefined; }}
+                >
+                  {ctrl.label}
+                </button>
+              {/each}
+            </div>
+          {/if}
+          <form
+            class="controls-form"
+            onsubmit={(e) => {
+              e.preventDefault();
+              submitDeclaredControl(activeFormControl);
+            }}
+          >
+            {#each activeFormControl.fields as field (field.name)}
+              {@const key = fieldKey(activeFormControl.action, field.name)}
+              {@const labelText = field.label ?? field.name}
+              <div class="control-field" data-field-kind={field.kind}>
+                {#if field.kind === "confirm"}
+                  <label class="control-check">
+                    <input
+                      type="checkbox"
+                      checked={fieldValues[key] === true}
+                      onchange={(e) => { fieldValues[key] = e.currentTarget.checked; }}
+                    />
+                    <span>{labelText}</span>
+                  </label>
+                {:else if field.kind === "single_select"}
+                  <label class="control-label">
+                    <span>{labelText}</span>
+                    <select
+                      value={typeof fieldValues[key] === "string" ? (fieldValues[key] as string) : (field.options[0] ?? "")}
+                      onchange={(e) => { fieldValues[key] = e.currentTarget.value; }}
+                    >
+                      {#each field.options as opt (opt)}
+                        <option value={opt}>{opt}</option>
+                      {/each}
+                    </select>
+                  </label>
+                {:else if field.kind === "multi_select"}
+                  {@const selectedList = Array.isArray(fieldValues[key]) ? (fieldValues[key] as JsonValue[]) : []}
+                  <div class="control-multi" role="group" aria-label={labelText}>
+                    <span class="control-caption">{labelText}</span>
+                    <div class="control-chips">
+                      {#each field.options as opt (opt)}
+                        <button
+                          type="button"
+                          aria-pressed={selectedList.includes(opt)}
+                          onclick={() => toggleMultiOption(activeFormControl.action, field, opt)}
+                        >
+                          {opt}
+                        </button>
+                      {/each}
+                    </div>
                   </div>
-                </div>
-              {:else if field.kind === "number"}
-                <label class="control-label">
-                  <span>{labelText}</span>
-                  <span class="control-number-group">
-                    {#if field.min !== undefined && field.max !== undefined}
+                {:else if field.kind === "number"}
+                  <label class="control-label">
+                    <span>{labelText}</span>
+                    <span class="control-number-group">
+                      {#if field.min !== undefined && field.max !== undefined}
+                        <input
+                          type="range"
+                          min={field.min}
+                          max={field.max}
+                          step="any"
+                          value={typeof fieldValues[key] === "number" ? (fieldValues[key] as number) : (field.min ?? 0)}
+                          oninput={(e) => { fieldValues[key] = Number(e.currentTarget.value); }}
+                        />
+                      {/if}
                       <input
-                        type="range"
+                        type="number"
                         min={field.min}
                         max={field.max}
                         step="any"
+                        required={field.required}
                         value={typeof fieldValues[key] === "number" ? (fieldValues[key] as number) : (field.min ?? 0)}
-                        oninput={(e) => { fieldValues[key] = Number(e.currentTarget.value); }}
+                        oninput={(e) => {
+                          const n = e.currentTarget.valueAsNumber;
+                          if (Number.isFinite(n)) fieldValues[key] = n;
+                        }}
                       />
-                    {/if}
+                    </span>
+                  </label>
+                {:else}
+                  <label class="control-label">
+                    <span>{labelText}</span>
                     <input
-                      type="number"
-                      min={field.min}
-                      max={field.max}
-                      step="any"
+                      type="text"
                       required={field.required}
-                      value={typeof fieldValues[key] === "number" ? (fieldValues[key] as number) : (field.min ?? 0)}
-                      oninput={(e) => {
-                        const n = e.currentTarget.valueAsNumber;
-                        if (Number.isFinite(n)) fieldValues[key] = n;
-                      }}
+                      value={typeof fieldValues[key] === "string" ? (fieldValues[key] as string) : ""}
+                      oninput={(e) => { fieldValues[key] = e.currentTarget.value; }}
                     />
-                  </span>
-                </label>
-              {:else}
-                <label class="control-label">
-                  <span>{labelText}</span>
-                  <input
-                    type="text"
-                    required={field.required}
-                    value={typeof fieldValues[key] === "string" ? (fieldValues[key] as string) : ""}
-                    oninput={(e) => { fieldValues[key] = e.currentTarget.value; }}
-                  />
-                </label>
-              {/if}
-            </div>
-          {/each}
-          <button type="submit" class="control-submit" disabled={sendingAction !== undefined}>
-            ▸ {sendingAction === activeControl.action ? "Sending…" : activeControl.label}
-          </button>
-        </form>
+                  </label>
+                {/if}
+              </div>
+            {/each}
+            <button type="submit" class="control-submit" disabled={sendingAction !== undefined}>
+              ▸ {sendingAction === activeFormControl.action ? "Sending…" : activeFormControl.label}
+            </button>
+          </form>
+        </div>
       {/if}
       {#if interactionNotice}
         <span class="controls-receipt" data-tone={interactionNotice.tone} role="status">
           {interactionNotice.text}
         </span>
       {/if}
+    </div>
+  {:else if controls.length > 0}
+    <div class="preview-controls-bar" role="status">
+      <span class="controls-hint">◇ Interactive controls ({controls.map((c) => c.label).join(" · ")}) run inline inside the session conversation</span>
     </div>
   {/if}
 </div>
@@ -583,8 +591,9 @@
   .preview-raw { margin: 0; padding: .6lh 1.2ch; max-height: 24lh; overflow: auto; overscroll-behavior-x: contain; background: var(--code-bg); font-size: var(--fs-xs); white-space: pre; }
   .preview-error { margin: 0; padding: .6lh 1.2ch; color: var(--danger); font-size: var(--fs-xs); }
 
-  .preview-controls-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .45lh 1.2ch; padding: .4lh 1.2ch; border-top: 1px solid var(--line); background: var(--band); font-size: var(--fs-xs); }
+  .preview-controls-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5lh 1.2ch; padding: .45lh 1.2ch; border-top: 1px solid var(--line); background: var(--band); font-size: var(--fs-xs); }
   .controls-hint { color: var(--muted); }
+  .controls-form-section { display: flex; flex-wrap: wrap; align-items: center; gap: .45lh 1ch; flex: 1 1 20rem; min-width: 0; }
   .controls-quick-actions, .controls-tabs, .control-chips { display: flex; flex-wrap: wrap; align-items: center; gap: .4ch .6ch; }
   .controls-tabs button, .control-chips button { padding: .14lh .8ch; border: 1px solid var(--line); border-radius: 0; background: var(--surface); color: var(--muted); font: inherit; cursor: pointer; }
   .controls-tabs button[aria-selected="true"], .control-chips button[aria-pressed="true"], .controls-tabs button:is(:hover, :focus-visible), .control-chips button:is(:hover, :focus-visible) { border-color: var(--accent); color: var(--accent); background: var(--work-hover); }

@@ -37,6 +37,78 @@ impl PreviewControlsForm {
     }
 }
 
+fn extract_preview_summary_meta(
+    detail: Option<&OutputItem>,
+) -> (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+) {
+    let mut project_id = None;
+    let mut topic_id = None;
+    let mut block_id = None;
+    let mut title = None;
+
+    match detail {
+        Some(OutputItem::FsDetail {
+            view: FsDetail::Raw { content, .. },
+            ..
+        }) => {
+            if let Ok(v) = serde_json::from_str::<Value>(content) {
+                project_id = v
+                    .get("project_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                topic_id = v.get("topic_id").and_then(Value::as_str).map(str::to_owned);
+                block_id = v.get("block_id").and_then(Value::as_str).map(str::to_owned);
+                title = v.get("title").and_then(Value::as_str).map(str::to_owned);
+            }
+        }
+        Some(OutputItem::FsDetail {
+            view: FsDetail::Summary { subject, rows, .. },
+            ..
+        }) => {
+            if !subject.trim().is_empty() {
+                title = Some(subject.trim().to_owned());
+            }
+            for row in rows {
+                let Some((first, rest)) = row.split_first() else {
+                    continue;
+                };
+                let key = first.text.trim();
+                let value: String = rest.iter().map(|seg| seg.text.as_str()).collect();
+                let value = value.trim();
+                if value.is_empty() {
+                    continue;
+                }
+                match key {
+                    "project_id" => project_id = Some(value.to_owned()),
+                    "topic_id" => topic_id = Some(value.to_owned()),
+                    "block_id" => block_id = Some(value.to_owned()),
+                    "title" if title.is_none() => title = Some(value.to_owned()),
+                    "topic" => {
+                        if let Some((tid, bid)) = value.split_once(" · ") {
+                            if !tid.trim().is_empty() {
+                                topic_id = Some(tid.trim().to_owned());
+                            }
+                            if !bid.trim().is_empty() {
+                                block_id = Some(bid.trim().to_owned());
+                            }
+                        } else {
+                            topic_id = Some(value.to_owned());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+
+    (project_id, topic_id, block_id, title)
+}
+
 fn find_latest_interactive_preview(app: &AppState) -> Option<InteractivePreviewTarget> {
     for item in app.items.iter().rev() {
         let OutputItem::ToolDispatch { calls } = item else {
@@ -46,47 +118,22 @@ fn find_latest_interactive_preview(app: &AppState) -> Option<InteractivePreviewT
             if call.tool != "preview.push" {
                 continue;
             }
-            let result_json = match call.detail.as_deref() {
-                Some(OutputItem::FsDetail {
-                    view: FsDetail::Raw { content, .. },
-                    ..
-                }) => serde_json::from_str::<Value>(content).ok(),
-                _ => None,
-            };
-            let project_id = result_json
-                .as_ref()
-                .and_then(|v| v.get("project_id"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+            let (project_id, detail_topic_id, block_id, detail_title) =
+                extract_preview_summary_meta(call.detail.as_deref());
             let topic_id = call
                 .input
                 .get("topic")
                 .and_then(Value::as_str)
-                .or_else(|| {
-                    result_json
-                        .as_ref()
-                        .and_then(|v| v.get("topic_id"))
-                        .and_then(Value::as_str)
-                })
-                .unwrap_or("preview")
-                .to_owned();
-            let block_id = result_json
-                .as_ref()
-                .and_then(|v| v.get("block_id"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+                .map(str::to_owned)
+                .or(detail_topic_id)
+                .unwrap_or_else(|| "preview".to_owned());
             let title = call
                 .input
                 .get("title")
                 .and_then(Value::as_str)
-                .or_else(|| {
-                    result_json
-                        .as_ref()
-                        .and_then(|v| v.get("title"))
-                        .and_then(Value::as_str)
-                })
-                .unwrap_or(topic_id.as_str())
-                .to_owned();
+                .map(str::to_owned)
+                .or(detail_title)
+                .unwrap_or_else(|| topic_id.clone());
 
             let mut controls = call
                 .input
@@ -425,5 +472,62 @@ impl FormModal {
                 self.close();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{Disclosure, SummarySegment, SummaryTone, ToolCallStatus, ToolCallView};
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    #[test]
+    fn find_latest_interactive_preview_extracts_block_id_from_summary_card() {
+        let mut app = AppState::default();
+        let summary_detail = OutputItem::FsDetail {
+            view: FsDetail::Summary {
+                glyph: "▣",
+                heading: "preview".into(),
+                subject: "Microapp Demo".into(),
+                tone: SummaryTone::Accent,
+                right: vec![SummarySegment::new("html", SummaryTone::Meta)],
+                rows: vec![vec![
+                    SummarySegment::new("topic    ", SummaryTone::Meta),
+                    SummarySegment::new("microapp-demo · blk_019abc", SummaryTone::Value),
+                ]],
+            },
+            expanded: false,
+        };
+        app.items.push(OutputItem::ToolDispatch {
+            calls: vec![ToolCallView {
+                id: "call_1".into(),
+                tool: "preview.push".into(),
+                intent: "Push microapp".into(),
+                input: json!({
+                    "topic": "microapp-demo",
+                    "title": "Microapp Demo",
+                    "kind": "html",
+                    "controls": [
+                        { "action": "microapp_ping", "label": "Ping" }
+                    ]
+                }),
+                status: ToolCallStatus::Ok,
+                disclosure: Disclosure::Summary,
+                detail: Some(Arc::new(summary_detail)),
+                draft_index: None,
+                draft_preview: Default::default(),
+                applied_edit: None,
+                started_at: Instant::now(),
+                ended_at: Some(Instant::now()),
+            }],
+        });
+
+        let target = find_latest_interactive_preview(&app).expect("interactive preview target");
+        assert_eq!(target.topic_id, "microapp-demo");
+        assert_eq!(target.block_id.as_deref(), Some("blk_019abc"));
+        assert_eq!(target.title, "Microapp Demo");
+        assert_eq!(target.controls.len(), 1);
+        assert_eq!(target.controls[0].action, "microapp_ping");
     }
 }

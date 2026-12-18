@@ -101,6 +101,25 @@ window.addEventListener("message", function connect(event) {
     ].join("");
   }
 
+  let resizeRaf = 0;
+  let lastReportedHeight = 0;
+  function reportHeight() {
+    if (resizeRaf) return;
+    resizeRaf = requestAnimationFrame(() => {
+      resizeRaf = 0;
+      const h = Math.ceil(Math.max(root.scrollHeight, document.body.scrollHeight, 120));
+      if (h > 0 && h !== lastReportedHeight) {
+        lastReportedHeight = h;
+        port.postMessage({ type: "rendered", height: h });
+      }
+    });
+  }
+
+  if (typeof ResizeObserver === "function") {
+    const ro = new ResizeObserver(() => reportHeight());
+    ro.observe(root);
+  }
+
   function clearFragmentStyles() {
     for (const node of Array.from(document.head.querySelectorAll("[data-atman-fragment-style]"))) {
       node.remove();
@@ -110,13 +129,20 @@ window.addEventListener("message", function connect(event) {
   function renderFragment(fragment) {
     clearFragmentStyles();
     root.replaceChildren();
+    lastReportedHeight = 0;
 
     const parsed = new DOMParser().parseFromString(fragment, "text/html");
+    const headScripts = [];
     for (const styleEl of Array.from(parsed.head.querySelectorAll("style"))) {
       const clone = document.createElement("style");
       clone.setAttribute("data-atman-fragment-style", "1");
       clone.textContent = styleEl.textContent || "";
       document.head.appendChild(clone);
+    }
+    for (const scriptEl of Array.from(parsed.head.querySelectorAll("script"))) {
+      if (!scriptEl.getAttribute("src")) {
+        headScripts.push(scriptEl);
+      }
     }
 
     const scripts = [];
@@ -137,7 +163,13 @@ window.addEventListener("message", function connect(event) {
       root.appendChild(imported);
     }
 
-    // Re-create inline scripts so they execute inside this opaque-origin sandbox.
+    // Re-create inline scripts (from <head> then <body>) so they execute inside this opaque-origin sandbox.
+    for (const node of headScripts) {
+      const exec = document.createElement("script");
+      if (node.getAttribute("type")) exec.setAttribute("type", node.getAttribute("type"));
+      exec.textContent = node.textContent || "";
+      root.appendChild(exec);
+    }
     for (const { placeholder, node } of scripts) {
       if (node.getAttribute("src")) continue; // External script URLs are never loaded.
       const exec = document.createElement("script");
@@ -150,10 +182,7 @@ window.addEventListener("message", function connect(event) {
       }
     }
 
-    requestAnimationFrame(() => {
-      const h = Math.ceil(document.documentElement.scrollHeight || root.scrollHeight || 180);
-      port.postMessage({ type: "rendered", height: h });
-    });
+    reportHeight();
   }
 
   let lastFragment = null;

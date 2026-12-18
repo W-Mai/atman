@@ -360,8 +360,130 @@ pub(super) fn result_card(tool: &str, input: Option<&Value>, parsed: &Value) -> 
         "web.fetch" => web_fetch_failed_card(input, parsed),
         "hunk.apply" => hunk_apply_card(parsed),
         "form.ask" => form_ask_card(input, parsed),
+        "preview.push" => preview_push_card(input, parsed),
         _ => None,
     }
+}
+
+fn preview_push_card(input: Option<&Value>, parsed: &Value) -> Option<OutputItem> {
+    if parsed.get("status").and_then(Value::as_str) != Some("ok") {
+        return None;
+    }
+    let text = |key: &str| {
+        parsed
+            .get(key)
+            .and_then(Value::as_str)
+            .map(clean_text)
+            .unwrap_or_default()
+    };
+    let topic_id = text("topic_id");
+    let block_id = text("block_id");
+    let kind = text("kind");
+    let title = {
+        let from_res = text("title");
+        if !from_res.is_empty() {
+            from_res
+        } else {
+            input
+                .and_then(|v| v.get("title"))
+                .and_then(Value::as_str)
+                .map(clean_text)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| topic_id.clone())
+        }
+    };
+    let actions: Vec<String> = parsed
+        .get("actions")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(clean_text)
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let interactive =
+        parsed.get("interactive").and_then(Value::as_bool) == Some(true) || !actions.is_empty();
+    let web_ui_url = {
+        let direct = text("web_ui_url");
+        if !direct.is_empty() {
+            direct
+        } else {
+            let fallback = text("url");
+            if fallback.starts_with("http://") || fallback.starts_with("https://") {
+                fallback
+            } else {
+                String::new()
+            }
+        }
+    };
+
+    let mut right = Vec::new();
+    if !kind.is_empty() {
+        right.push(segment(kind, SummaryTone::Meta));
+    }
+    if interactive {
+        if !right.is_empty() {
+            right.push(segment(" · ", SummaryTone::Meta));
+        }
+        right.push(segment("interactive", SummaryTone::Accent).bold());
+    }
+
+    let mut rows: Vec<Row> = Vec::new();
+    if !topic_id.is_empty() || !block_id.is_empty() {
+        let mut row = vec![segment("topic    ", SummaryTone::Meta)];
+        let ref_text = match (topic_id.is_empty(), block_id.is_empty()) {
+            (false, false) => format!("{topic_id} · {block_id}"),
+            (false, true) => topic_id,
+            (true, false) => block_id,
+            (true, true) => String::new(),
+        };
+        row.push(segment(ref_text, SummaryTone::Value));
+        rows.push(row);
+    }
+    if interactive {
+        let mut row = vec![segment("actions  ", SummaryTone::Meta)];
+        if !actions.is_empty() {
+            let mut joined = actions
+                .iter()
+                .take(5)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            if actions.len() > 5 {
+                joined.push_str(&format!(", … +{}", actions.len() - 5));
+            }
+            row.push(segment(joined, SummaryTone::Value));
+            row.push(segment("  ·  ", SummaryTone::Meta));
+        }
+        row.push(segment("run :interact", SummaryTone::Accent).bold());
+        rows.push(row);
+    }
+    if !web_ui_url.is_empty() {
+        rows.push(vec![
+            segment("web ui   ", SummaryTone::Meta),
+            segment(url_safe_text(&web_ui_url), SummaryTone::Value),
+        ]);
+    }
+    if let Some(warnings) = parsed.get("warnings").and_then(Value::as_array) {
+        for warning in warnings.iter().filter_map(Value::as_str).take(3) {
+            rows.push(vec![
+                segment("⚠  ", SummaryTone::Warn),
+                segment(clean_text(warning).replace('\n', " "), SummaryTone::Warn),
+            ]);
+        }
+    }
+
+    Some(summary_item(
+        "▣",
+        "preview",
+        title,
+        SummaryTone::Accent,
+        right,
+        rows,
+    ))
 }
 
 /// The line tone of git's push output: `error:`/`fatal:`/rejected refs are errors, `hint:` is dim.
