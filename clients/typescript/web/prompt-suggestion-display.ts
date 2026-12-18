@@ -78,7 +78,12 @@ export function createPromptSuggestionController(onChange: () => void, debounceM
     pendingKey = undefined;
   };
 
+  let subscribed = false;
   const unsubscribe = promptSuggestionsEnabled.subscribe((enabled) => {
+    if (!subscribed) {
+      subscribed = true;
+      return;
+    }
     if (!enabled) cancelPending();
     if (!disposed) onChange();
   });

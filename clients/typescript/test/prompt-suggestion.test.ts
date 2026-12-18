@@ -67,7 +67,12 @@ describe("prompt suggestion controller and SDK facade", () => {
     Object.assign(globalThis, { window: win, document: win.document, localStorage: win.localStorage });
     try {
       let changes = 0;
-      const controller = createPromptSuggestionController(() => { changes++; }, 0);
+      const controller = createPromptSuggestionController(() => {
+        // Touching the returned const inside onChange reproduces the TDZ crash if subscribe fires synchronously during construction.
+        void controller.visible("head-1");
+        changes++;
+      }, 0);
+      expect(changes).toBe(0);
       let calls = 0;
       let aborted = false;
 
