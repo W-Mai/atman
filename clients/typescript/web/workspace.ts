@@ -36,6 +36,7 @@ import type { HostSettingsTarget } from "./host-settings.ts";
 import { chooseTheme, currentChoice, type ThemeChoice } from "./theme.ts";
 import { flowWindows } from "./flow-windows.ts";
 import { ProjectPreviews } from "./project-previews.ts";
+import { clearPreviewBlockCache } from "./preview-blocks.ts";
 import { ProjectDirectory } from "./project-directory.ts";
 import { redact } from "./tool-safe.ts";
 import type { InboxControls } from "./inbox.ts";
@@ -2613,6 +2614,20 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
               }
             } else {
               hostUnauthorized = true;
+              if (attempt === connectionRevision && api !== undefined) {
+                teardownConnection({ clearSession: false, clearToken: false });
+                if (hostButton) hostButton.hidden = false;
+                empty(
+                  `Authentication failed for @${activeHost}`,
+                  "The remote host rejected the configured credential (HTTP 401). Check hosts.toml on the local daemon or switch back to local.",
+                  button("Manage Hosts", "Manage Hosts", () => {
+                    if (!hostDialog.node.open) hostDialog.node.showModal();
+                    void renderHostDialog();
+                  }, "primary"),
+                  button("Switch to local", "Switch back to local host", () => switchHost("local")),
+                  button("Enter local token", "Enter local daemon token", () => { clearStartupRetry(); auth.node.showModal(); }),
+                );
+              }
             }
           }
           return response;
@@ -2753,7 +2768,11 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       if (promptSuggestionSettingSupported) {
         setPromptSuggestionHostSync((enabled) => {
           if (api === source && !connection.signal.aborted) {
-            void source.setPromptSuggestionSetting(enabled, { signal: connection.signal }).catch(() => {});
+            void source.setPromptSuggestionSetting(enabled, { signal: connection.signal }).catch((err: unknown) => {
+              if (api === source && !connection.signal.aborted) {
+                setStatus(`Could not save prompt suggestion setting: ${message(err)}`);
+              }
+            });
           }
         });
         void source.promptSuggestionSetting({ signal: connection.signal }).then((setting) => {
@@ -2990,8 +3009,9 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       });
   });
 
-  function disconnect(reason = ""): void {
+  function teardownConnection(opts: { clearSession: boolean; clearToken: boolean; reason?: string }): void {
     connectionRevision++;
+    clearPreviewBlockCache();
     clearLanding();
     pendingInitialPrompts.clear();
     hostSettingsProbe = false;
@@ -2999,7 +3019,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     presentHostSettings?.(undefined, false);
     presentFlowHub(undefined);
     retireProjectPreviews();
-    workspacePicker.unbind(!reason);
+    workspacePicker.unbind(opts.clearSession);
     newProjectButton.hidden = true;
     devicesButton.hidden = true;
     settingsRequest?.abort();
@@ -3036,6 +3056,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     inboxHistorySupported = false;
     linksSupported = managementSupported = namesSupported = watchersSupported = cancelWatcherSupported = saveWatcherSupported = false;
     terminalStopSupported = timersSupported = cancelTimerSupported = false;
+    previewBlockSupported = previewInteractSupported = projectPreviewsSupported = projectPreviewSupported = false;
     coAuthorSupported = promptSuggestionsSupported = promptSuggestionSettingSupported = filePaths = imagePaths = commandCompletions = suggestSupported = storageSupported = modelTest = providerLogin = providerAccount = providerTest = providers = definitions = mcpConfig = mediaSettings = mcpBrowser = knowledgeOrganize = knowledgeEdit = knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();
     setPromptSuggestionHostSync(undefined);
     presentUsage(undefined);
@@ -3044,15 +3065,15 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     forkSupported = false;
     inbox = undefined;
     history.disconnect();
-    fork.unbind(!reason);
+    fork.unbind(opts.clearSession);
     activity.disconnect();
     approvalsSupported = false;
     approvals.disconnect();
-    interactions.disconnect(!reason);
-    remember("token");
+    interactions.disconnect(opts.clearSession);
+    if (opts.clearToken) remember("token");
     clearStartupRetry();
-    authRotated = Boolean(reason);
-    if (!reason) {
+    authRotated = Boolean(opts.reason) || !opts.clearToken;
+    if (opts.clearSession && opts.clearToken) {
       remember("session");
       remember("flows");
       remember("draftScope");
@@ -3062,8 +3083,10 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     connectionRead = undefined;
     flowCatalog = undefined;
     api = undefined;
-    credential.input.value = "";
-    auth.error.textContent = "";
+    if (opts.clearToken) {
+      credential.input.value = "";
+      auth.error.textContent = "";
+    }
     connectButton.disabled = false;
     revision++;
     listingRead?.abort();
@@ -3087,7 +3110,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     mainSessions.clear();
     draftScope = undefined;
     preferenceScope = undefined;
-    if (!reason) drafts.clear();
+    if (opts.clearSession && opts.clearToken) drafts.clear();
     views.clear();
     conversationSupported = false;
     pendingCreate = undefined;
@@ -3118,6 +3141,10 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     connectionState.textContent = "Disconnected";
     disconnectButton.hidden = true;
     refreshButton.hidden = true;
+  }
+
+  function disconnect(reason = ""): void {
+    teardownConnection({ clearSession: !reason, clearToken: true, reason });
     if (hostButton) hostButton.hidden = true;
     syncHostBadge();
     setStatus("");
@@ -3304,36 +3331,21 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       return;
     }
     hostDialog.node.close();
-    lastUnpinned = undefined;
-    clearStartupRetry();
-    link.release(directoryLinkOwner);
+    teardownConnection({ clearSession: true, clearToken: false });
     activeHost = nextHost;
     remember("host", nextHost === "local" ? undefined : nextHost);
     syncHostBadge();
-    selected = undefined;
-    requestedSession = undefined;
-    sessionRows = undefined;
-    projectPage = undefined;
-    closeConversation();
-    windows.reset();
-    questionWindows.clear();
-    mainSessions.clear();
-    views.clear();
-    sessions.replaceChildren();
-    tabs.replaceChildren();
-    showSessionTitle("No Session selected");
-    authRotated = true;
     void connect(token);
   }
 
-  async function renderHostDialog(): Promise<void> {
+  async function renderHostDialog(initialWarning = ""): Promise<void> {
     const token = originalCredential ?? saved("token");
     if (!token) return;
     const hostBase = new URL("./", location.href).href;
     const catalogApi = hostCatalogApi(token, hostBase, () => {
       if (api !== undefined) disconnect("The connection credential has expired or is invalid.");
     });
-    hostDialog.error.textContent = "";
+    hostDialog.error.textContent = initialWarning;
     hostList.replaceChildren(element("p", "dialog-copy", "Loading hosts.toml…"));
     try {
       const snapshot = await catalogApi.list();
@@ -3445,15 +3457,17 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     hostSaveButton.disabled = true;
     hostDialog.error.textContent = "";
     const hostBase = new URL("./", location.href).href;
-    const catalogApi = hostCatalogApi(token, hostBase);
+    const catalogApi = hostCatalogApi(token, hostBase, () => {
+      if (api !== undefined) disconnect("The connection credential has expired or is invalid.");
+    });
     const expected = editingHost;
     void catalogApi.save({ alias, endpoint, token_env }, expected).then((snapshot) => {
       resetHostEditor();
       const savedEntry = snapshot.hosts.find((item) => item.alias === alias);
-      if (savedEntry && token_env && !savedEntry.token_present) {
-        hostDialog.error.textContent = `Saved ${alias}, but ${token_env} is not set on the local daemon — export it and restart the daemon to connect.`;
-      }
-      void renderHostDialog();
+      const warning = savedEntry && token_env && !savedEntry.token_present
+        ? `Saved ${alias}, but ${token_env} is not set on the local daemon — export it and restart the daemon to connect.`
+        : "";
+      void renderHostDialog(warning);
     }).catch((err: unknown) => {
       hostDialog.error.textContent = message(err);
     }).finally(() => { hostSaveButton.disabled = false; });
@@ -3632,5 +3646,6 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     auth.node.remove();
     createDialog.remove();
     settings.node.remove();
+    hostDialog.node.remove();
   };
 }

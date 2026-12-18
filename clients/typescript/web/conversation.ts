@@ -708,7 +708,7 @@ export function showConversation(
     if ((inbox?.snapshot()?.page?.total ?? 0) > 0) return undefined;
     if (options.approvals?.current()?.attention) return undefined;
     if (!hasCompletedExchange(items)) return undefined;
-    return `${flow.address.session_id}/${flow.address.instance_id}/${page.head.branch}/${page.head.version}`;
+    return `${flow.address.session_id}/${flow.address.instance_id}/${page.head.branch}/${page.head.version}/${page.source.cursor.sequence}/${page.source.cursor.digest}`;
   }
 
   function syncComposer(): void {
@@ -794,6 +794,8 @@ export function showConversation(
   const syncApprovals = () => transcript.updateApprovals(verified && options.active() ? options.approvals?.current() : undefined);
   options.approvals?.changes.addEventListener("change", syncApprovals, { signal: closed });
 
+  let lastDraftActive = false;
+
   function syncTranscript(): void {
     syncApprovals();
     if (pending && page && pending.head.branch === page.head.branch && pending.head.version === page.head.version &&
@@ -801,6 +803,11 @@ export function showConversation(
         (cursorId(page.source.cursor) === cursorId(pending.after) || checkpoints.has(cursorId(pending.after)))) {
       shown = pending;
       pending = undefined;
+    }
+    const draftActive = shown?.active != null;
+    if (draftActive !== lastDraftActive) {
+      lastDraftActive = draftActive;
+      syncComposer();
     }
     const previous = projection;
     const next = page === undefined ? undefined : project({
@@ -824,8 +831,11 @@ export function showConversation(
       // Generated files are read by name from this Flow's own media folder. Only operator tokens may.
       ...(options.operator && options.media && verified ? { media: (name, offset, length, signal) =>
         flow.media(name, offset, length, { signal: AbortSignal.any([closed, signal]) }) } : {}),
-      ...(options.previewBlock && verified ? { previewBlock: (projectId, topicId, blockId, signal) =>
-        flow.previewBlock(projectId, topicId, blockId, { signal: AbortSignal.any([closed, signal]) }) } : {}),
+      ...(options.previewBlock && verified ? {
+        previewScope: `${flow.address.session_id}/${flow.address.instance_id}`,
+        previewBlock: (projectId, topicId, blockId, signal) =>
+          flow.previewBlock(projectId, topicId, blockId, { signal: AbortSignal.any([closed, signal]) }),
+      } : {}),
       ...(options.previewBlock && options.previewInteract && verified ? { previewInteract: (request, signal) =>
         flow.previewInteract(request, { signal: signal ? AbortSignal.any([closed, signal]) : closed }) } : {}),
       ...(options.images && verified ? { images: part => {

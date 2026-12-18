@@ -62,6 +62,11 @@
       }
     } catch (err) {
       if (controller.signal.aborted) return;
+      topics = [];
+      projectId = undefined;
+      projectName = undefined;
+      selectedId = undefined;
+      topic = undefined;
       problem = err instanceof Error && err.message ? err.message : "Could not load project previews.";
     } finally {
       if (listController === controller) loadingTopics = false;
@@ -81,6 +86,7 @@
       topic = res;
     } catch (err) {
       if (controller.signal.aborted) return;
+      topic = undefined;
       problem = err instanceof Error && err.message ? err.message : "Could not load preview topic.";
     } finally {
       if (topicController === controller) loadingTopic = false;
@@ -89,6 +95,12 @@
 
   $effect(() => {
     projectRoot;
+    topicController?.abort();
+    topics = [];
+    projectId = undefined;
+    projectName = undefined;
+    selectedId = undefined;
+    topic = undefined;
     void loadTopics();
   });
 </script>

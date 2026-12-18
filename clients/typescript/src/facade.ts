@@ -2762,7 +2762,7 @@ export class FlowClient {
     options: RequestOptions = {},
   ) {
     const valid = /^[A-Za-z0-9_-]{1,128}$/;
-    const validAction = /^[a-z][a-z0-9_-]{0,63}$/;
+    const validAction = /^[A-Za-z0-9_.-]{1,64}$/;
     source(
       valid.test(request.projectId) && valid.test(request.topicId) && valid.test(request.blockId),
       "Invalid preview artifact reference",

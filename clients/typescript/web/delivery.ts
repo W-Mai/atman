@@ -1,7 +1,7 @@
 import type { Dtos } from "../src/index.ts";
 
 export type DeliveryCard = Readonly<{
-  kind: "child" | "watcher" | "process";
+  kind: "child" | "watcher" | "process" | "preview";
   label: string;
   time: string;
   body: string;
@@ -191,6 +191,54 @@ function parseNativeDelivery(envelope: unknown): DeliveryCard | undefined {
           return undefined;
       }
     }
+    case "internal": {
+      const content = isRecord(data.content) ? data.content : data;
+      if (content.kind === "preview_interaction") {
+        const action = asString(content.action);
+        const topic = asString(content.topic_title) || asString(content.topic_id);
+        const payloadJson = content.payload !== undefined ? JSON.stringify(content.payload, null, 2) : "{}";
+        const body = payloadJson === "{}" ? (topic ? `Topic: ${topic}` : action) : payloadJson;
+        return {
+          kind: "preview",
+          label: oneLine(joined(["preview", action || "interact", topic])),
+          time: accepted,
+          body: trimBody(body),
+        };
+      }
+      return undefined;
+    }
+    case "watcher": {
+      const content = isRecord(data.content) ? data.content : undefined;
+      if (!content) return undefined;
+      const kind = asString(content.kind);
+      const host = asString(content.host);
+      const handle = asString(content.handle);
+      if (kind === "remote_final_answer") {
+        const answer = asString(content.answer);
+        return {
+          kind: "child",
+          label: oneLine(joined(["remote reply", host ? `@${host}` : "", shortId(handle.split("/").pop())])),
+          time: accepted,
+          body: trimBody(answer || "(empty reply)"),
+        };
+      }
+      if (kind === "remote_interaction_waiting") {
+        const hint = asString(content.hint) || "Remote flow is waiting for approval or form input.";
+        return {
+          kind: "watcher",
+          label: oneLine(joined(["remote waiting", host ? `@${host}` : "", shortId(handle.split("/").pop())])),
+          time: accepted,
+          body: trimBody(hint),
+        };
+      }
+      const summary = asString(content.summary) || asString(content.text) || JSON.stringify(content, null, 2);
+      return {
+        kind: "watcher",
+        label: oneLine(joined(["watch", kind.replace(/_/g, " ") || "event", host ? `@${host}` : ""])),
+        time: accepted,
+        body: trimBody(summary),
+      };
+    }
     default:
       return undefined;
   }
@@ -244,10 +292,32 @@ function parseLegacyChild(text: string): DeliveryCard | undefined {
 }
 
 export function classifyRuntimeUserMessage(item: Dtos["ConversationItem"]): RuntimeUserMessageClass {
-  if (item.body.kind !== "message" || item.body.role !== "user" || item.user_turn) {
+  if (item.body.kind !== "message" || item.body.role !== "user") {
     return { kind: "normal" };
   }
   const text = item.body.parts.flatMap((part) => (part.kind === "text" ? [part.text] : [])).join("");
+  if (text.startsWith("{") && text.includes("\"preview_interaction\"")) {
+    try {
+      const parsed = JSON.parse(text);
+      if (isRecord(parsed) && parsed.type === "preview_interaction") {
+        const action = asString(parsed.action);
+        const topic = asString(parsed.topic_id);
+        const payloadJson = parsed.payload !== undefined ? JSON.stringify(parsed.payload, null, 2) : "{}";
+        return {
+          kind: "delivery",
+          card: {
+            kind: "preview",
+            label: oneLine(joined(["preview", action || "interact", topic])),
+            time: "",
+            body: trimBody(payloadJson === "{}" ? (topic ? `Topic: ${topic}` : action) : payloadJson),
+          },
+        };
+      }
+    } catch { /* Not preview interaction JSON. */ }
+  }
+  if (item.user_turn) {
+    return { kind: "normal" };
+  }
   if (text.startsWith(ENTRY_HEADER)) {
     const split = text.indexOf("\n");
     if (split >= 0) {

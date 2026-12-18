@@ -40,11 +40,15 @@
   async function loadGrants(signal?: AbortSignal) {
     try {
       const access = await flow.sessionAccess(signal ? { signal } : {});
-      if (!current()) return;
+      if (signal?.aborted || !current()) return;
       grants = access.grants;
       grantsLoaded = true;
-    } catch {
+    } catch (error) {
+      if (signal?.aborted || !current()) return;
       // Older daemons or scoped devices may not advertise session.access.
+      if (error instanceof Error && !/not found|unavailable|unsupported|method/i.test(error.message)) {
+        problem ||= error.message;
+      }
     }
   }
 

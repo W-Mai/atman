@@ -80,24 +80,31 @@
   let selectedFormIdx = $state(0);
   const activeFormControl = $derived(formControls[Math.min(selectedFormIdx, Math.max(0, formControls.length - 1))]);
   let fieldValues = $state<Record<string, JsonValue>>({});
+  let numberDrafts = $state<Record<string, string>>({});
+  let inFlightCount = $state(0);
   let sendingAction = $state<string>();
   let interactionNotice = $state<{ tone: "ok" | "error"; text: string }>();
 
   function fieldKey(action: string, fieldName: string): string {
-    return `${action}:${fieldName}`;
+    return `${block.id}:${action}:${fieldName}`;
   }
 
-  function defaultFieldValue(field: PreviewControlField): JsonValue {
+  function defaultFieldValue(field: PreviewControlField): JsonValue | undefined {
     if (field.defaultValue !== undefined) return field.defaultValue;
     switch (field.kind) {
       case "confirm":
         return false;
       case "single_select":
-        return field.options[0] ?? "";
+        return field.required ? (field.options[0] ?? "") : "";
       case "multi_select":
         return [];
-      case "number":
-        return field.min ?? 0;
+      case "number": {
+        if (!field.required) return undefined;
+        let fallback = field.min ?? 0;
+        if (field.min !== undefined && fallback < field.min) fallback = field.min;
+        if (field.max !== undefined && fallback > field.max) fallback = field.max;
+        return fallback;
+      }
       case "text":
         return "";
     }
@@ -105,13 +112,25 @@
 
   $effect(() => {
     const seeded: Record<string, JsonValue> = {};
+    const seededNumbers: Record<string, string> = {};
     for (const ctrl of controls) {
       for (const field of ctrl.fields) {
         const key = fieldKey(ctrl.action, field.name);
-        seeded[key] = untrack(() => fieldValues[key]) ?? defaultFieldValue(field);
+        const existing = untrack(() => fieldValues[key]);
+        const value = existing !== undefined ? existing : defaultFieldValue(field);
+        if (value !== undefined) seeded[key] = value;
+        if (field.kind === "number") {
+          const existingDraft = untrack(() => numberDrafts[key]);
+          seededNumbers[key] = existingDraft !== undefined
+            ? existingDraft
+            : typeof value === "number"
+              ? String(value)
+              : "";
+        }
       }
     }
     fieldValues = seeded;
+    numberDrafts = seededNumbers;
   });
 
   async function dispatchInteraction(
@@ -121,6 +140,7 @@
     if (!oninteract || !interactionToken) {
       throw new Error("Interactive controls are only active inline inside a live session conversation.");
     }
+    inFlightCount += 1;
     sendingAction = action;
     interactionNotice = undefined;
     try {
@@ -135,24 +155,65 @@
       interactionNotice = { tone: "error", text: msg };
       throw err;
     } finally {
-      if (sendingAction === action) sendingAction = undefined;
+      inFlightCount = Math.max(0, inFlightCount - 1);
+      if (inFlightCount === 0) sendingAction = undefined;
     }
   }
 
   function submitDeclaredControl(ctrl: PreviewControlSpec): void {
-    if (sendingAction) return;
+    if (inFlightCount > 0) return;
     const out: Record<string, JsonValue> = {};
     for (const field of ctrl.fields) {
-      const val = fieldValues[fieldKey(ctrl.action, field.name)] ?? defaultFieldValue(field);
+      const key = fieldKey(ctrl.action, field.name);
+      const labelText = field.label ?? field.name;
       if (field.kind === "number") {
-        const num = typeof val === "number" ? val : Number(val);
+        const raw = (numberDrafts[key] ?? "").trim();
+        if (raw === "") {
+          if (!field.required) continue;
+          interactionNotice = { tone: "error", text: `${labelText} is required.` };
+          return;
+        }
+        const num = Number(raw);
         if (!Number.isFinite(num)) {
-          interactionNotice = { tone: "error", text: `${field.label ?? field.name} must be a valid number.` };
+          interactionNotice = { tone: "error", text: `${labelText} must be a valid number.` };
+          return;
+        }
+        if (field.min !== undefined && num < field.min) {
+          interactionNotice = { tone: "error", text: `${labelText} must be >= ${field.min}.` };
+          return;
+        }
+        if (field.max !== undefined && num > field.max) {
+          interactionNotice = { tone: "error", text: `${labelText} must be <= ${field.max}.` };
           return;
         }
         out[field.name] = num;
-      } else {
+      } else if (field.kind === "multi_select") {
+        const current = fieldValues[key];
+        const list = Array.isArray(current) ? current.filter((v): v is string => typeof v === "string") : [];
+        if (field.min !== undefined && list.length < field.min) {
+          interactionNotice = { tone: "error", text: `${labelText} requires at least ${field.min} selection(s).` };
+          return;
+        }
+        if (field.max !== undefined && list.length > field.max) {
+          interactionNotice = { tone: "error", text: `${labelText} allows at most ${field.max} selection(s).` };
+          return;
+        }
+        if (!field.required && list.length === 0) continue;
+        out[field.name] = list;
+      } else if (field.kind === "single_select") {
+        const val = typeof fieldValues[key] === "string" ? (fieldValues[key] as string) : "";
+        if (!val) {
+          if (!field.required) continue;
+          interactionNotice = { tone: "error", text: `${labelText} is required.` };
+          return;
+        }
         out[field.name] = val;
+      } else if (field.kind === "text") {
+        const val = typeof fieldValues[key] === "string" ? (fieldValues[key] as string) : "";
+        if (!field.required && val === "") continue;
+        out[field.name] = val;
+      } else {
+        out[field.name] = fieldValues[key] === true;
       }
     }
     void dispatchInteraction(ctrl.action, out).catch(() => {});
@@ -162,11 +223,20 @@
     const key = fieldKey(action, field.name);
     const current = fieldValues[key];
     const list = Array.isArray(current) ? current.filter((v): v is string => typeof v === "string") : [];
-    fieldValues[key] = list.includes(opt) ? list.filter((item) => item !== opt) : [...list, opt];
+    if (list.includes(opt)) {
+      fieldValues[key] = list.filter((item) => item !== opt);
+      return;
+    }
+    if (field.max !== undefined && list.length >= field.max) {
+      interactionNotice = { tone: "error", text: `${field.label ?? field.name} allows at most ${field.max} selection(s).` };
+      return;
+    }
+    interactionNotice = undefined;
+    fieldValues[key] = [...list, opt];
   }
 
   function handleMermaidNodeClick(node: { nodeId: string; label: string }): void {
-    if (!mermaidNodeClick || sendingAction) return;
+    if (!mermaidNodeClick || inFlightCount > 0) return;
     void dispatchInteraction("node_click", { node_id: node.nodeId, label: node.label }).catch(() => {});
   }
 
@@ -279,6 +349,7 @@
         {dark}
         close={() => { openDiagram = false; }}
         onnodeclick={mermaidNodeClick ? handleMermaidNodeClick : undefined}
+        notice={interactionNotice}
       />
     {/if}
   {:else if block.kind === "diff"}
@@ -397,7 +468,12 @@
       <dialog class="html-fullscreen" bind:this={htmlDialog} aria-label={title} onclose={() => { openHtmlModal = false; }}>
         <header>
           <strong>▣　{title}</strong>
-          <button type="button" aria-label="Close HTML preview" onclick={() => htmlDialog?.close()}>×</button>
+          <span class="html-dialog-actions">
+            {#if interactionNotice}
+              <span class="controls-receipt" data-tone={interactionNotice.tone} role="status">{interactionNotice.text}</span>
+            {/if}
+            <button type="button" aria-label="Close HTML preview" onclick={() => htmlDialog?.close()}>×</button>
+          </span>
         </header>
         <div class="preview-html-host full" bind:this={htmlModalHost}></div>
       </dialog>
@@ -417,10 +493,10 @@
             <button
               type="button"
               class="control-submit"
-              disabled={sendingAction !== undefined}
+              disabled={inFlightCount > 0}
               onclick={() => submitDeclaredControl(ctrl)}
             >
-              ▸ {sendingAction === ctrl.action ? "Sending…" : ctrl.label}
+              ▸ {sendingAction === ctrl.action && inFlightCount > 0 ? "Sending…" : ctrl.label}
             </button>
           {/each}
         </div>
@@ -465,9 +541,13 @@
                   <label class="control-label">
                     <span>{labelText}</span>
                     <select
-                      value={typeof fieldValues[key] === "string" ? (fieldValues[key] as string) : (field.options[0] ?? "")}
+                      required={field.required}
+                      value={typeof fieldValues[key] === "string" ? (fieldValues[key] as string) : (field.required ? (field.options[0] ?? "") : "")}
                       onchange={(e) => { fieldValues[key] = e.currentTarget.value; }}
                     >
+                      {#if !field.required}
+                        <option value="">(optional)</option>
+                      {/if}
                       {#each field.options as opt (opt)}
                         <option value={opt}>{opt}</option>
                       {/each}
@@ -475,8 +555,15 @@
                   </label>
                 {:else if field.kind === "multi_select"}
                   {@const selectedList = Array.isArray(fieldValues[key]) ? (fieldValues[key] as JsonValue[]) : []}
+                  {@const rangeHint = field.min !== undefined && field.max !== undefined
+                    ? ` (${field.min}–${field.max})`
+                    : field.min !== undefined
+                      ? ` (min ${field.min})`
+                      : field.max !== undefined
+                        ? ` (max ${field.max})`
+                        : ""}
                   <div class="control-multi" role="group" aria-label={labelText}>
-                    <span class="control-caption">{labelText}</span>
+                    <span class="control-caption">{labelText}{rangeHint}</span>
                     <div class="control-chips">
                       {#each field.options as opt (opt)}
                         <button
@@ -499,8 +586,12 @@
                           min={field.min}
                           max={field.max}
                           step="any"
-                          value={typeof fieldValues[key] === "number" ? (fieldValues[key] as number) : (field.min ?? 0)}
-                          oninput={(e) => { fieldValues[key] = Number(e.currentTarget.value); }}
+                          value={typeof fieldValues[key] === "number" ? (fieldValues[key] as number) : field.min}
+                          oninput={(e) => {
+                            const n = Number(e.currentTarget.value);
+                            fieldValues[key] = n;
+                            numberDrafts[key] = String(n);
+                          }}
                         />
                       {/if}
                       <input
@@ -509,13 +600,30 @@
                         max={field.max}
                         step="any"
                         required={field.required}
-                        value={typeof fieldValues[key] === "number" ? (fieldValues[key] as number) : (field.min ?? 0)}
+                        value={numberDrafts[key] ?? ""}
                         oninput={(e) => {
-                          const n = e.currentTarget.valueAsNumber;
-                          if (Number.isFinite(n)) fieldValues[key] = n;
+                          const raw = e.currentTarget.value;
+                          numberDrafts[key] = raw;
+                          if (raw.trim() === "") {
+                            delete fieldValues[key];
+                          } else {
+                            const n = Number(raw);
+                            if (Number.isFinite(n)) fieldValues[key] = n;
+                          }
                         }}
                       />
                     </span>
+                  </label>
+                {:else if field.multiline}
+                  <label class="control-label">
+                    <span>{labelText}</span>
+                    <textarea
+                      rows="2"
+                      required={field.required}
+                      placeholder={field.placeholder}
+                      value={typeof fieldValues[key] === "string" ? (fieldValues[key] as string) : ""}
+                      oninput={(e) => { fieldValues[key] = e.currentTarget.value; }}
+                    ></textarea>
                   </label>
                 {:else}
                   <label class="control-label">
@@ -523,6 +631,7 @@
                     <input
                       type="text"
                       required={field.required}
+                      placeholder={field.placeholder}
                       value={typeof fieldValues[key] === "string" ? (fieldValues[key] as string) : ""}
                       oninput={(e) => { fieldValues[key] = e.currentTarget.value; }}
                     />
@@ -530,8 +639,8 @@
                 {/if}
               </div>
             {/each}
-            <button type="submit" class="control-submit" disabled={sendingAction !== undefined}>
-              ▸ {sendingAction === activeFormControl.action ? "Sending…" : activeFormControl.label}
+            <button type="submit" class="control-submit" disabled={inFlightCount > 0}>
+              ▸ {sendingAction === activeFormControl.action && inFlightCount > 0 ? "Sending…" : activeFormControl.label}
             </button>
           </form>
         </div>
@@ -583,8 +692,9 @@
   .preview-html-host.full { height: calc(min(84vh, 56rem) - 2.6rem); }
   .preview-html-host :global(iframe.preview-html-frame) { display: block; width: 100%; height: 100%; border: 0; background: var(--bg); }
   dialog.html-fullscreen { width: min(86rem, 96vw); max-width: 96vw; padding: 0; color: var(--fg); background: var(--bg); border: 1px solid var(--console-border); }
-  dialog.html-fullscreen > header { display: flex; align-items: center; justify-content: space-between; padding: .5lh 1ch .5lh 2ch; border-bottom: 1px solid var(--line); background: var(--band); }
+  dialog.html-fullscreen > header { display: flex; align-items: center; justify-content: space-between; gap: 1ch; padding: .5lh 1ch .5lh 2ch; border-bottom: 1px solid var(--line); background: var(--band); }
   dialog.html-fullscreen > header strong { color: var(--heading); }
+  .html-dialog-actions { display: inline-flex; align-items: center; gap: 1ch; }
   dialog.html-fullscreen > header button { padding: .15lh .8ch; border: 0; background: transparent; color: var(--muted); cursor: pointer; }
   dialog.html-fullscreen > header button:is(:hover, :focus-visible) { color: var(--fg); background: var(--work-hover); }
 
@@ -601,7 +711,8 @@
   .control-field { display: inline-flex; align-items: center; min-width: 0; }
   .control-label, .control-check, .control-multi { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .35ch .6ch; color: var(--fg); }
   .control-label > span:first-child, .control-caption { color: var(--muted); }
-  .control-label select, .control-label input[type="text"], .control-label input[type="number"] { padding: .15lh .6ch; border: 1px solid var(--line); border-radius: 0; background: var(--surface); color: var(--fg); font: inherit; }
+  .control-label select, .control-label input[type="text"], .control-label input[type="number"], .control-label textarea { padding: .15lh .6ch; border: 1px solid var(--line); border-radius: 0; background: var(--surface); color: var(--fg); font: inherit; }
+  .control-label textarea { min-inline-size: 20ch; resize: vertical; }
   .control-label input[type="number"] { width: 9ch; }
   .control-number-group { display: inline-flex; align-items: center; gap: .5ch; }
   .control-submit { padding: .18lh 1ch; border: 1px solid var(--accent); border-radius: 0; background: var(--surface); color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; }

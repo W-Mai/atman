@@ -145,6 +145,8 @@ window.addEventListener("message", function connect(event) {
     return { nodeId: cleanId || label, label: label || cleanId };
   }
 
+  let clickTimer = null;
+
   function endPointer(e, cancelled) {
     const start = dragStart;
     pointers.delete(e.pointerId);
@@ -153,10 +155,14 @@ window.addEventListener("message", function connect(event) {
       dragStart = null;
       stage.classList.remove("dragging");
     }
-    if (!cancelled && start && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 6) {
+    if (!cancelled && start && e.detail <= 1 && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 6) {
       const clicked = resolveClickedNode(e.clientX, e.clientY);
       if (clicked) {
-        port.postMessage({ type: "node_click", nodeId: clicked.nodeId, label: clicked.label });
+        if (clickTimer !== null) clearTimeout(clickTimer);
+        clickTimer = setTimeout(() => {
+          clickTimer = null;
+          port.postMessage({ type: "node_click", nodeId: clicked.nodeId, label: clicked.label });
+        }, 220);
       }
     }
   }
@@ -164,6 +170,10 @@ window.addEventListener("message", function connect(event) {
   stage.addEventListener("pointercancel", (e) => endPointer(e, true));
 
   stage.addEventListener("dblclick", () => {
+    if (clickTimer !== null) {
+      clearTimeout(clickTimer);
+      clickTimer = null;
+    }
     userMoved = false;
     fitToStage(false);
   });
@@ -263,7 +273,13 @@ window.addEventListener("message", function connect(event) {
     return { width: Math.ceil(w), height: Math.ceil(h) };
   }
 
+  let cancelStageWait = null;
+
   function waitForRenderableStage(seq) {
+    if (cancelStageWait) {
+      cancelStageWait();
+      cancelStageWait = null;
+    }
     return new Promise((resolve) => {
       function readyNow() {
         if (seq !== renderSeq) return true;
@@ -275,28 +291,28 @@ window.addEventListener("message", function connect(event) {
         return;
       }
       let settled = false;
-      let timer = null;
+      let interval = null;
       let ro = null;
       const finish = (ok) => {
         if (settled) return;
         settled = true;
-        if (timer !== null) clearTimeout(timer);
+        if (cancelStageWait === cancel) cancelStageWait = null;
+        if (interval !== null) clearInterval(interval);
         if (ro) ro.disconnect();
         resolve(ok && seq === renderSeq);
       };
+      const cancel = () => finish(false);
+      cancelStageWait = cancel;
       if (typeof ResizeObserver === "function") {
         ro = new ResizeObserver(() => {
           if (readyNow()) requestAnimationFrame(() => finish(true));
         });
         ro.observe(stage);
+      } else {
+        interval = setInterval(() => {
+          if (readyNow()) finish(true);
+        }, 250);
       }
-      const poll = () => {
-        if (settled) return;
-        if (readyNow()) requestAnimationFrame(() => finish(true));
-        else requestAnimationFrame(poll);
-      };
-      requestAnimationFrame(poll);
-      timer = setTimeout(() => finish(false), 10000);
     });
   }
 

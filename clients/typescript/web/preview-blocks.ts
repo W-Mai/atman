@@ -38,6 +38,8 @@ export type PreviewControlField = Readonly<{
   options: readonly string[];
   min?: number;
   max?: number;
+  placeholder?: string;
+  multiline?: boolean;
   defaultValue?: JsonValue;
   required: boolean;
 }>;
@@ -79,11 +81,15 @@ export function parseBlockControls(payload: Record<string, unknown> | null | und
         if (!VALID_ACTION.test(name) || !kind || seenFields.has(name)) continue;
         seenFields.add(name);
         const options = Array.isArray(f.options)
-          ? f.options.filter((opt): opt is string => typeof opt === "string" && opt.length > 0)
+          ? Array.from(new Set(f.options.filter((opt): opt is string => typeof opt === "string" && opt.length > 0)))
           : [];
         if ((kind === "single_select" || kind === "multi_select") && options.length === 0) continue;
         const min = typeof f.min === "number" && Number.isFinite(f.min) ? f.min : undefined;
         const max = typeof f.max === "number" && Number.isFinite(f.max) ? f.max : undefined;
+        const placeholder = typeof f.placeholder === "string" && f.placeholder.trim()
+          ? f.placeholder.trim()
+          : undefined;
+        const multiline = f.multiline === true;
         const fieldLabel = typeof f.prompt === "string" && f.prompt.trim()
           ? f.prompt.trim()
           : typeof f.label === "string" && f.label.trim()
@@ -96,8 +102,10 @@ export function parseBlockControls(payload: Record<string, unknown> | null | und
           options,
           ...(min !== undefined ? { min } : {}),
           ...(max !== undefined ? { max } : {}),
+          ...(placeholder ? { placeholder } : {}),
+          ...(multiline ? { multiline: true } : {}),
           ...(f.default !== undefined ? { defaultValue: f.default as JsonValue } : {}),
-          required: f.required === true,
+          required: f.required !== false,
         });
       }
     }
@@ -352,6 +360,10 @@ export function invalidateCachedPreviewBlock(
       blockCache.delete(key);
     }
   }
+}
+
+export function clearPreviewBlockCache(): void {
+  blockCache.clear();
 }
 
 export type HtmlPreviewStageHandle = {

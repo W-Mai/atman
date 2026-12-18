@@ -22,14 +22,16 @@ export default defineConfig(mergeConfig(web, {
         this.emitFile({
           type: "asset",
           fileName: "assets/diagram.html",
-          source: '<!doctype html><html><head><meta charset="utf-8"><title>Diagram renderer</title><script defer src="./mermaid.js"></script><script defer src="./diagram.js"></script></head><body></body></html>',
+          source:
+            '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'self\'; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'"><title>Diagram renderer</title><script defer src="./mermaid.js"></script><script defer src="./diagram.js"></script></head><body></body></html>',
         });
         this.emitFile({ type: "asset", fileName: "assets/mermaid.js", source: mermaid });
         this.emitFile({ type: "asset", fileName: "assets/diagram.js", source: diagram });
         this.emitFile({
           type: "asset",
           fileName: "assets/preview-sandbox.html",
-          source: '<!doctype html><html><head><meta charset="utf-8"><title>HTML preview</title><script defer src="./preview-sandbox.js"></script></head><body></body></html>',
+          source:
+            '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'self\' \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; font-src data:; connect-src \'none\'; frame-src \'none\'; form-action \'none\'; base-uri \'none\'"><title>HTML preview</title><script defer src="./preview-sandbox.js"></script></head><body></body></html>',
         });
         this.emitFile({ type: "asset", fileName: "assets/preview-sandbox.js", source: previewSandbox });
       },

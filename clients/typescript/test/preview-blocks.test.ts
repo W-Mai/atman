@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
+import type { Dtos } from "../src/index.ts";
+import { classifyRuntimeUserMessage } from "../web/delivery.ts";
 import { readDiagramPalette } from "../web/diagram-renderer.ts";
 import {
+  clearPreviewBlockCache,
   decodePreviewImageBlob,
   getCachedPreviewBlock,
   invalidateCachedPreviewBlock,
@@ -228,5 +231,140 @@ test("mountHtmlPreviewStage echoes string reqId on interact_ack for window.atman
   } finally {
     (globalThis as unknown as Record<string, unknown>).document = originalDocument;
     (globalThis as unknown as Record<string, unknown>).location = originalLocation;
+  }
+});
+
+test("parseBlockControls deduplicates options, defaults required=true, and preserves placeholder/multiline", () => {
+  const controls = parseBlockControls({
+    controls: [
+      {
+        action: "submit_note",
+        label: "Submit Note",
+        fields: [
+          { name: "env", kind: "single_select", options: ["dev", "dev", "prod"] },
+          { name: "note", kind: "text", required: false, multiline: true, placeholder: "Optional context" },
+        ],
+      },
+    ],
+  });
+  expect(controls).toHaveLength(1);
+  expect(controls[0]?.fields[0]?.options).toEqual(["dev", "prod"]);
+  expect(controls[0]?.fields[0]?.required).toBe(true);
+  expect(controls[0]?.fields[1]?.required).toBe(false);
+  expect(controls[0]?.fields[1]?.multiline).toBe(true);
+  expect(controls[0]?.fields[1]?.placeholder).toBe("Optional context");
+
+  const ref = { projectId: "p1", topicId: "t1", blockId: "b1" };
+  const sample = {
+    flow: { session_id: "00000000-0000-0000-0000-000000000001", instance_id: "00000000-0000-0000-0000-000000000002" },
+    project_id: "p1",
+    project_name: "demo",
+    topic_id: "t1",
+    topic_title: "Demo",
+    block: { id: "b1", created_at: "2026-01-01T00:00:00Z", kind: "markdown", payload: { content: "hi" } },
+  };
+  setCachedPreviewBlock(ref, sample, "scope-a");
+  expect(getCachedPreviewBlock(ref, "scope-a")).toEqual(sample);
+  expect(getCachedPreviewBlock(ref, "scope-b")).toBeUndefined();
+  clearPreviewBlockCache();
+  expect(getCachedPreviewBlock(ref, "scope-a")).toBeUndefined();
+});
+
+test("classifyRuntimeUserMessage renders preview_interaction and remote watcher deliveries cleanly", () => {
+  const makeItem = (text: string, userTurn = false): Dtos["ConversationItem"] => ({
+    id: { commit: 1, fact: 1, item: 0, message: 0 },
+    ...(userTurn
+      ? {
+          user_turn: {
+            kind: "before_user_turn" as const,
+            input: "0194f2c1-0000-7000-8000-000000000010",
+            lease: {
+              epoch: 1,
+              flow: {
+                session_id: "0194f2c1-0000-7000-8000-000000000001",
+                instance_id: "0194f2c1-0000-7000-8000-000000000002",
+              },
+              run: "0194f2c1-0000-7000-8000-000000000008",
+              turn: "0194f2c1-0000-7000-8000-000000000009",
+            },
+            receipt: {
+              journal_id: "0194f2c1-0000-7000-8000-000000000011",
+              sequence: 1,
+              digest: "a".repeat(64),
+            },
+          },
+        }
+      : {}),
+    body: {
+      kind: "message",
+      role: "user",
+      turn: "0194f2c1-0000-7000-8000-000000000009",
+      parts: [{ kind: "text", text }],
+    },
+  });
+
+  const internalEnvelope =
+    "Runtime inbox delivery.\n" +
+    JSON.stringify({
+      accepted_at: "2026-12-18T00:00:00Z",
+      request: {
+        payload: {
+          kind: "internal",
+          data: {
+            content: {
+              kind: "preview_interaction",
+              topic_title: "Physics Lab",
+              action: "apply_params",
+              payload: { stiffness: 300 },
+            },
+          },
+        },
+      },
+    });
+  const previewCard = classifyRuntimeUserMessage(makeItem(internalEnvelope));
+  expect(previewCard.kind).toBe("delivery");
+  if (previewCard.kind === "delivery") {
+    expect(previewCard.card.kind).toBe("preview");
+    expect(previewCard.card.label).toBe("preview · apply_params · Physics Lab");
+    expect(previewCard.card.body).toContain("\"stiffness\": 300");
+  }
+
+  const watcherEnvelope =
+    "Runtime inbox delivery.\n" +
+    JSON.stringify({
+      accepted_at: "2026-12-18T00:00:00Z",
+      request: {
+        payload: {
+          kind: "watcher",
+          data: {
+            content: {
+              kind: "remote_final_answer",
+              host: "gpu-box",
+              handle: "gpu-box:11111111/22222222",
+              answer: "Training finished at loss 0.04",
+            },
+          },
+        },
+      },
+    });
+  const watcherCard = classifyRuntimeUserMessage(makeItem(watcherEnvelope));
+  expect(watcherCard.kind).toBe("delivery");
+  if (watcherCard.kind === "delivery") {
+    expect(watcherCard.card.kind).toBe("child");
+    expect(watcherCard.card.label).toContain("remote reply");
+    expect(watcherCard.card.body).toContain("Training finished at loss 0.04");
+  }
+
+  const tuiJson = JSON.stringify({
+    type: "preview_interaction",
+    topic_id: "release",
+    action: "approve",
+    payload: { confirmed: true },
+  });
+  const tuiCard = classifyRuntimeUserMessage(makeItem(tuiJson, true));
+  expect(tuiCard.kind).toBe("delivery");
+  if (tuiCard.kind === "delivery") {
+    expect(tuiCard.card.kind).toBe("preview");
+    expect(tuiCard.card.label).toBe("preview · approve · release");
   }
 });

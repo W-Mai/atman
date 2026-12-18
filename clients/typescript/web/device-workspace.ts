@@ -179,7 +179,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   const approvalChanges = new EventTarget();
   const overview = new FlowOverview(presentOverview);
   bindOverviewActions({ refresh: () => overview.refresh(), visible: (value) => overview.visible(value) });
-  const activity = new ExecutionActivity(presentActivity, storage);
+  const activity = new ExecutionActivity((view) => { presentActivity(view); input?.presentActivity(view); }, storage);
   bindActivityActions({
     refresh: () => activity.refresh(),
     issue: (view, action) => activity.issue(view, action),

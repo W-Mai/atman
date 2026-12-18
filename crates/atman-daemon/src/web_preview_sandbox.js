@@ -107,7 +107,9 @@ window.addEventListener("message", function connect(event) {
     if (resizeRaf) return;
     resizeRaf = requestAnimationFrame(() => {
       resizeRaf = 0;
-      const h = Math.ceil(Math.max(root.scrollHeight, document.body.scrollHeight, 120));
+      const rectHeight = root.getBoundingClientRect().height;
+      const contentHeight = Math.max(rectHeight, root.scrollHeight);
+      const h = Math.ceil(Math.max(contentHeight + 24, 120));
       if (h > 0 && h !== lastReportedHeight) {
         lastReportedHeight = h;
         port.postMessage({ type: "rendered", height: h });

@@ -2,11 +2,12 @@
   import { tick } from "svelte";
   import MermaidViewer from "./MermaidViewer.svelte";
 
-  let { source, dark, close, onnodeclick }: {
+  let { source, dark, close, onnodeclick, notice }: {
     source: string;
     dark: boolean;
     close: () => void;
     onnodeclick?: ((node: { nodeId: string; label: string }) => void) | undefined;
+    notice?: { tone: "ok" | "error"; text: string } | undefined;
   } = $props();
   let dialog: HTMLDialogElement;
   let viewport: HTMLDivElement;
@@ -32,6 +33,9 @@
   <header>
     <strong>◇　Mermaid diagram</strong>
     <div class="header-actions">
+      {#if notice}
+        <span class="notice" data-tone={notice.tone} role="status">{notice.text}</span>
+      {/if}
       <span class="hint">Drag to pan · Scroll to zoom · Double-click to fit</span>
       <button type="button" data-split aria-pressed={split} onclick={() => { split = !split; }}>
         {split ? "Diagram only" : "Split source"}
@@ -56,6 +60,8 @@
   header { justify-content: space-between; padding: .5lh 1ch .5lh 2ch; border-bottom: 1px solid var(--line); }
   header strong { color: var(--heading); }
   .hint { color: var(--muted); font-size: var(--fs-xs); }
+  .notice { font-size: var(--fs-xs); color: var(--success); }
+  .notice[data-tone="error"] { color: var(--danger); }
   .panes { display: grid; height: min(76vh, 52rem); min-height: 0; }
   .panes.split { grid-template-columns: minmax(28ch, 0.9fr) minmax(0, 1.5fr); }
   .viewport { min-width: 0; min-height: 0; overflow: hidden; }

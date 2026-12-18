@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import type { Dtos, JsonValue } from "../src/index.ts";
   import PreviewBlockView from "./PreviewBlockView.svelte";
   import {
@@ -13,12 +13,14 @@
 
   let {
     ref,
+    scope,
     read,
     interact,
     active,
     visible,
   }: {
     ref: PreviewBlockRef;
+    scope?: string | undefined;
     read: ReadPreviewBlock;
     interact?: InteractPreviewBlock | undefined;
     active: boolean;
@@ -27,10 +29,17 @@
 
   let seen = $state(false);
   let collapsed = $state(false);
-  let loaded = $state.raw<Dtos["FlowPreviewBlockResponse"] | undefined>(untrack(() => getCachedPreviewBlock(ref)));
+  let loaded = $state.raw<Dtos["FlowPreviewBlockResponse"] | undefined>(untrack(() => getCachedPreviewBlock(ref, scope)));
   let busy = $state(false);
   let error = $state<string>();
   let attempts = $state(0);
+  let alive = true;
+  let refreshController: AbortController | undefined;
+
+  onDestroy(() => {
+    alive = false;
+    refreshController?.abort();
+  });
 
   function watch(node: HTMLElement) {
     const observer = new IntersectionObserver(
@@ -44,23 +53,26 @@
   }
 
   $effect(() => {
-    const cached = getCachedPreviewBlock(ref);
+    const target = ref;
+    const cacheScope = scope;
+    const cached = getCachedPreviewBlock(target, cacheScope);
     if (cached) {
       loaded = cached;
       error = undefined;
       busy = false;
       return;
     }
+    loaded = undefined;
+    error = undefined;
+    busy = false;
     if (!seen || !active || !visible || collapsed) return;
     attempts;
     const controller = new AbortController();
     busy = true;
-    error = undefined;
-    const target = untrack(() => ref);
     void read(target.projectId, target.topicId, target.blockId, controller.signal)
       .then((response) => {
         if (controller.signal.aborted) return;
-        setCachedPreviewBlock(target, response);
+        setCachedPreviewBlock(target, response, cacheScope);
         loaded = response;
       })
       .catch((err) => {
@@ -92,31 +104,37 @@
     if (!interact || !loaded?.interaction_token) {
       throw new Error("Interactive controls are only active inline inside a live session conversation.");
     }
+    const target = ref;
+    const cacheScope = scope;
     try {
       return await interact({
-        projectId: ref.projectId,
-        topicId: ref.topicId,
-        blockId: ref.blockId,
+        projectId: target.projectId,
+        topicId: target.topicId,
+        blockId: target.blockId,
         interactionToken: loaded.interaction_token,
         action,
         payload,
       });
     } catch (err) {
-      if (!isStaleTokenError(err)) throw err;
-      invalidateCachedPreviewBlock(ref);
-      const controller = new AbortController();
-      const refreshed = await read(ref.projectId, ref.topicId, ref.blockId, controller.signal);
-      setCachedPreviewBlock(ref, refreshed);
-      loaded = refreshed;
+      if (!isStaleTokenError(err) || !alive) throw err;
+      invalidateCachedPreviewBlock(target, cacheScope);
+      refreshController?.abort();
+      const controller = refreshController = new AbortController();
+      const refreshed = await read(target.projectId, target.topicId, target.blockId, controller.signal);
+      if (!alive || controller.signal.aborted) throw err;
+      setCachedPreviewBlock(target, refreshed, cacheScope);
+      if (ref.projectId === target.projectId && ref.topicId === target.topicId && ref.blockId === target.blockId) {
+        loaded = refreshed;
+      }
       if (!refreshed.interaction_token) throw err;
       return await interact({
-        projectId: ref.projectId,
-        topicId: ref.topicId,
-        blockId: ref.blockId,
+        projectId: target.projectId,
+        topicId: target.topicId,
+        blockId: target.blockId,
         interactionToken: refreshed.interaction_token,
         action,
         payload,
-      });
+      }, controller.signal);
     }
   }
 </script>
@@ -136,7 +154,7 @@
     </span>
   </header>
 
-  {#if !collapsed}
+  {#if visible && !collapsed}
     {#if loaded}
       {@const token = loaded.interaction_token ?? undefined}
       <PreviewBlockView

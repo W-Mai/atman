@@ -1051,16 +1051,24 @@
   }
 
   .ghost-overlay {
+    display: flex;
+    align-items: baseline;
     pointer-events: none;
     user-select: none;
     color: var(--faint);
     overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
     min-inline-size: 0;
   }
 
+  .ghost-text {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .ghost-key {
+    flex-shrink: 0;
     margin-inline-start: 0.75ch;
     opacity: 0.7;
   }
@@ -1206,11 +1214,12 @@
     .console-top, .trust, .top-controls, .model-settings, .composer-buttons { gap: .18rem; }
     .console-target { max-inline-size: 12ch; }
     .top-controls > button, .composer-buttons button { min-inline-size: 2rem; }
-    textarea, .ghost-overlay { padding: 0.55rem 0.65rem; }
+    .editor-stack > textarea, .ghost-overlay { padding: 0.55rem 0.65rem; }
   }
   @media (pointer: coarse) {
-    textarea, .ghost-overlay { font-size: max(1rem, 16px); }
+    .editor-stack > textarea, .ghost-overlay { font-size: max(1rem, 16px); }
     .ghost-overlay { padding-inline-end: 3rem; }
+    .ghost-key { display: none; }
     .ghost-accept-touch { display: inline-flex; align-items: center; justify-content: center; }
     .console-button, .model { min-block-size: 40px; }
     .composer-buttons button { min-inline-size: 42px; }

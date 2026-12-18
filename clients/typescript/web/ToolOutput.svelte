@@ -14,7 +14,7 @@
   type Progress = Extract<Dtos["ReadConversationArtifactResponse"], { state: "verifying" }>;
   type Notice = { text: string; retry: boolean };
 
-  let { part, tool, input, target, read, media, previewBlock, previewInteract, active, visible, anchor }: {
+  let { part, tool, input, target, read, media, previewScope, previewBlock, previewInteract, active, visible, anchor }: {
     part: Extract<Dtos["ConversationPart"], { kind: "tool_result" }>;
     /** Name of the call this result belongs to, when the transcript links them. */
     tool?: string | undefined;
@@ -24,6 +24,8 @@
     read: ReadArtifact | undefined;
     /** Reads a saved media file. Only operator tokens have it. */
     media?: ReadMedia | undefined;
+    /** Flow-scoped cache namespace so capability tokens never bleed across sessions/hosts. */
+    previewScope?: string | undefined;
     /** Reads a pushed `preview.push` block inline in the conversation stream. */
     previewBlock?: ReadPreviewBlock | undefined;
     /** Dispatches validated `preview.push` interactive control actions back to the Flow inbox. */
@@ -185,7 +187,9 @@
       </div>
     {/if}
     {#if previewRef && previewBlock && !full}
-      <PreviewCard ref={previewRef} read={previewBlock} interact={previewInteract} {active} {visible} />
+      {#key `${previewScope ?? ""}:${previewRef.projectId}/${previewRef.topicId}/${previewRef.blockId}`}
+        <PreviewCard ref={previewRef} scope={previewScope} read={previewBlock} interact={previewInteract} {active} {visible} />
+      {/key}
     {:else if card && !full}
       <ToolCard {card} />
       {#if media}{#each files as file (file.name)}<MediaFile {file} read={media} {active} {visible} />{/each}{/if}

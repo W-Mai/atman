@@ -47,6 +47,7 @@
     messages?: {targets: WeakMap<Dtos["ConversationItem"], Dtos["ConversationMessageLocator"]>; read: MessageReader};
     images?: (part: Part) => ImageObservation | undefined;
     media?: ReadMedia;
+    previewScope?: string;
     previewBlock?: ReadPreviewBlock;
     previewInteract?: InteractPreviewBlock;
     diffs?: { targets: DiffTargets; read: ReadDiff; clipped: boolean };
@@ -417,7 +418,7 @@
     <p class="entry-muted">{part.name}</p>
   {:else if part.kind === "tool_result"}
     <ToolOutput {part} tool={resultTools.get(part)?.name} input={resultTools.get(part)?.input} {anchor} {visible} active={artifactActive}
-      target={view.artifacts?.targets.get(part)} read={view.artifacts?.read} media={view.media} previewBlock={view.previewBlock} previewInteract={view.previewInteract} />
+      target={view.artifacts?.targets.get(part)} read={view.artifacts?.read} media={view.media} previewScope={view.previewScope} previewBlock={view.previewBlock} previewInteract={view.previewInteract} />
   {:else if part.kind === "image"}
     <ConversationImage {visible} active={artifactActive}
       target={view.images?.(part)} />
@@ -604,7 +605,7 @@
           {#if pushedPreviews.length > 0 && view.previewBlock}
             <div class="work-preview-shelf" data-conversation-item>
               {#each pushedPreviews as ref (`${ref.projectId}/${ref.topicId}/${ref.blockId}`)}
-                <PreviewCard {ref} read={view.previewBlock} interact={view.previewInteract} active={artifactActive} visible={true} />
+                <PreviewCard {ref} scope={view.previewScope} read={view.previewBlock} interact={view.previewInteract} active={artifactActive} visible={true} />
               {/each}
             </div>
           {/if}
@@ -621,7 +622,7 @@
           <article data-conversation-item data-reading-key={row.key} class="entry">
             <details class="delivery-card" data-delivery-kind={row.delivery.kind}>
               <summary>
-                <span class="delivery-glyph" aria-hidden="true">{row.delivery.kind === "child" ? "↳" : row.delivery.kind === "process" ? "⚙" : "◎"}</span>
+                <span class="delivery-glyph" aria-hidden="true">{row.delivery.kind === "child" ? "↳" : row.delivery.kind === "process" ? "⚙" : row.delivery.kind === "preview" ? "▣" : "◎"}</span>
                 <span class="delivery-label">{row.delivery.label}</span>
                 {#if row.delivery.time}<span class="delivery-time">{row.delivery.time}</span>{/if}
               </summary>
