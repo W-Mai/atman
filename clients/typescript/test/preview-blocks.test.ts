@@ -1,17 +1,25 @@
 import { expect, test } from "bun:test";
-import type { Dtos } from "../src/index.ts";
+import { RemoteError, type Dtos } from "../src/index.ts";
 import { classifyRuntimeUserMessage } from "../web/delivery.ts";
 import { readDiagramPalette } from "../web/diagram-renderer.ts";
 import {
   clearPreviewBlockCache,
   decodePreviewImageBlob,
+  defaultPreviewFieldValue,
+  discreteIntegerScale,
   getCachedPreviewBlock,
+  getPreviewInteractiveState,
+  interactPreviewWithRefresh,
   invalidateCachedPreviewBlock,
+  isStalePreviewTokenError,
   mountHtmlPreviewStage,
   parseBlockControls,
   parseBlockWidgets,
   previewBlockRef,
+  previewInteractiveStateKey,
   setCachedPreviewBlock,
+  setPreviewInteractiveState,
+  smartNumberStep,
   splitUnifiedDiff,
   wrapSandboxedHtml,
 } from "../web/preview-blocks.ts";
@@ -327,7 +335,7 @@ test("classifyRuntimeUserMessage renders preview_interaction and remote watcher 
   if (previewCard.kind === "delivery") {
     expect(previewCard.card.kind).toBe("preview");
     expect(previewCard.card.label).toBe("preview · apply_params · Physics Lab");
-    expect(previewCard.card.body).toContain("\"stiffness\": 300");
+    expect(previewCard.card.body).toBe("stiffness: 300");
   }
 
   const watcherEnvelope =
@@ -396,4 +404,258 @@ test("parseBlockWidgets validates kpi, progress, and checklist declarative widge
   expect(widgets[0]?.kind).toBe("kpi");
   expect(widgets[1]?.kind).toBe("progress");
   expect(widgets[2]?.kind).toBe("checklist");
+});
+
+test("parseBlockWidgets supports title alias for progress widgets while preferring non-empty label", () => {
+  const widgets = parseBlockWidgets({
+    widgets: [
+      { kind: "progress", title: "  Build Progress  ", value: 40, max: 100 },
+      { kind: "progress", label: "   ", title: "Fallback Title", value: 50, max: 100 },
+      { kind: "progress", label: "Primary Label", title: "Ignored Title", value: 75, max: 100 },
+      { kind: "progress", label: "   ", title: "   ", value: 20, max: 100 },
+    ],
+  });
+  expect(widgets).toEqual([
+    { kind: "progress", label: "Build Progress", value: 40, max: 100, tone: "neutral" },
+    { kind: "progress", label: "Fallback Title", value: 50, max: 100, tone: "neutral" },
+    { kind: "progress", label: "Primary Label", value: 75, max: 100, tone: "neutral" },
+  ]);
+});
+
+test("smartNumberStep and discreteIntegerScale match TUI inline_widget parity", () => {
+  // Continuous small ranges stay 0.1 without discrete pips.
+  expect(smartNumberStep(0, 1)).toBe(0.1);
+  expect(smartNumberStep(0, 2)).toBe(0.1);
+  expect(discreteIntegerScale(0, 1)).toBeUndefined();
+  expect(discreteIntegerScale(0, 2)).toBeUndefined();
+
+  // Small non-negative whole-integer scales (2..=10 values) step by 1 and produce discrete pips.
+  expect(smartNumberStep(1, 5)).toBe(1);
+  expect(smartNumberStep(0, 10)).toBe(1);
+  expect(discreteIntegerScale(1, 5)).toEqual({ lo: 1, count: 5 });
+  expect(discreteIntegerScale(1, 10)).toEqual({ lo: 1, count: 10 });
+  expect(discreteIntegerScale(0, 9)).toEqual({ lo: 0, count: 10 });
+  expect(discreteIntegerScale(5, 10)).toEqual({ lo: 5, count: 6 });
+
+  // 0..=10 has 11 values (> 10), so it stays a step=1 continuous integer range.
+  expect(discreteIntegerScale(0, 10)).toBeUndefined();
+
+  // Fractional bounds, negative lower bounds, wide ranges, and unbounded ranges never produce discrete pips.
+  expect(smartNumberStep(0.5, 5.5)).toBe(0.5);
+  expect(discreteIntegerScale(0.5, 5.5)).toBeUndefined();
+  expect(smartNumberStep(-3, 3)).toBe(1);
+  expect(discreteIntegerScale(-3, 3)).toBeUndefined();
+  expect(smartNumberStep(0, 100)).toBe(1);
+  expect(smartNumberStep(0, 1000)).toBe(10);
+  expect(discreteIntegerScale(0, 100)).toBeUndefined();
+  expect(smartNumberStep(undefined, 5)).toBe(1);
+  expect(discreteIntegerScale(undefined, 5)).toBeUndefined();
+});
+
+test("defaultPreviewFieldValue validates defaultValue against field options, kind, and bounds", () => {
+  expect(defaultPreviewFieldValue({
+    name: "env", kind: "single_select", options: ["dev", "prod"], defaultValue: "staging", required: true,
+  })).toBe("dev");
+  expect(defaultPreviewFieldValue({
+    name: "env", kind: "single_select", options: ["dev", "prod"], defaultValue: "staging", required: false,
+  })).toBe("");
+  expect(defaultPreviewFieldValue({
+    name: "env", kind: "single_select", options: ["dev", "prod"], defaultValue: "prod", required: true,
+  })).toBe("prod");
+  expect(defaultPreviewFieldValue({
+    name: "tags", kind: "multi_select", options: ["a", "b", "c"], defaultValue: ["b", "invalid", "a", "b", "c"], max: 2, required: true,
+  })).toEqual(["b", "a"]);
+  expect(defaultPreviewFieldValue({
+    name: "rating", kind: "number", options: [], min: 1, max: 5, defaultValue: 9, required: true,
+  })).toBe(5);
+  expect(defaultPreviewFieldValue({
+    name: "opt_num", kind: "number", options: [], min: 0, max: 100, required: false,
+  })).toBeUndefined();
+  expect(defaultPreviewFieldValue({
+    name: "flag", kind: "confirm", options: [], defaultValue: "yes" as unknown as boolean, required: true,
+  })).toBe(false);
+});
+
+test("delivery formatting uses key: value lines, omits internal metadata, trims whitespace topic_title, and strips !nudge prefix", () => {
+  const makeItem = (text: string, userTurn = false): Dtos["ConversationItem"] => ({
+    id: { commit: 1, fact: 1, item: 0, message: 0 },
+    ...(userTurn
+      ? {
+          user_turn: {
+            kind: "before_user_turn" as const,
+            input: "0194f2c1-0000-7000-8000-000000000010",
+            lease: {
+              epoch: 1,
+              flow: {
+                session_id: "0194f2c1-0000-7000-8000-000000000001",
+                instance_id: "0194f2c1-0000-7000-8000-000000000002",
+              },
+              run: "0194f2c1-0000-7000-8000-000000000008",
+              turn: "0194f2c1-0000-7000-8000-000000000009",
+            },
+            receipt: {
+              journal_id: "0194f2c1-0000-7000-8000-000000000011",
+              sequence: 1,
+              digest: "a".repeat(64),
+            },
+          },
+        }
+      : {}),
+    body: {
+      kind: "message",
+      role: "user",
+      turn: "0194f2c1-0000-7000-8000-000000000009",
+      parts: [{ kind: "text", text }],
+    },
+  });
+
+  const envelopeWithMetadata =
+    "Runtime inbox delivery.\n" +
+    JSON.stringify({
+      accepted_at: "2026-12-18T00:00:00Z",
+      request: {
+        payload: {
+          kind: "internal",
+          data: {
+            content: {
+              kind: "preview_interaction",
+              topic_title: "   ",
+              title: "Release Controls",
+              topic_id: "release",
+              action: "deploy",
+              payload: {
+                request_id: "0194f2c1-0000-7000-8000-000000000099",
+                project_id: "p1",
+                block_id: "b1",
+                env: "prod",
+                tags: ["canary", "arm64"],
+                rating: 5,
+              },
+            },
+          },
+        },
+      },
+    });
+  const card = classifyRuntimeUserMessage(makeItem(envelopeWithMetadata));
+  expect(card.kind).toBe("delivery");
+  if (card.kind === "delivery") {
+    expect(card.card.kind).toBe("preview");
+    expect(card.card.label).toBe("preview · deploy · Release Controls");
+    expect(card.card.body).toBe("env: prod\ntags: canary, arm64\nrating: 5");
+  }
+
+  const nudgedLegacy =
+    "!nudge " +
+    JSON.stringify({
+      type: "preview_interaction",
+      topic_title: "   ",
+      topic_id: "release",
+      action: "ship",
+      payload: { request_id: "omit-me", canary: true },
+    });
+  const nudgedCard = classifyRuntimeUserMessage(makeItem(nudgedLegacy, true));
+  expect(nudgedCard.kind).toBe("delivery");
+  if (nudgedCard.kind === "delivery") {
+    expect(nudgedCard.card.kind).toBe("preview");
+    expect(nudgedCard.card.label).toBe("preview · ship · release");
+    expect(nudgedCard.card.body).toBe("canary: true");
+  }
+});
+
+test("interactPreviewWithRefresh reuses the exact same requestId across stale-token refresh retries", async () => {
+  const seenRequestIds: (string | undefined)[] = [];
+  const seenTokens: string[] = [];
+  let attempts = 0;
+
+  const target = { projectId: "proj-1", topicId: "topic-1", blockId: "blk-1" };
+  const refreshedBlock: Dtos["FlowPreviewBlockResponse"] = {
+    flow: { session_id: "00000000-0000-0000-0000-000000000001", instance_id: "00000000-0000-0000-0000-000000000002" },
+    project_id: "proj-1",
+    project_name: "demo",
+    topic_id: "topic-1",
+    topic_title: "Demo",
+    interaction_token: "fresh-token-2",
+    block: { id: "blk-1", created_at: "2026-01-01T00:00:00Z", kind: "markdown", payload: { content: "" } },
+  };
+
+  const result = await interactPreviewWithRefresh({
+    target,
+    scope: "scope-test",
+    interactionToken: "stale-token-1",
+    action: "approve",
+    payload: { confirmed: true },
+    interact: async (req) => {
+      attempts += 1;
+      seenRequestIds.push(req.requestId);
+      seenTokens.push(req.interactionToken);
+      if (attempts === 1) {
+        throw new RemoteError(-32000, "Preview capability token expired; reload the preview block", null);
+      }
+      return {
+        flow: refreshedBlock.flow,
+        request_id: req.requestId ?? "missing",
+        message_id: "0194f2c1-0000-7000-8000-000000000055",
+        accepted: true,
+        delivery: "at_boundary",
+      };
+    },
+    read: async () => refreshedBlock,
+  });
+
+  expect(attempts).toBe(2);
+  expect(seenTokens).toEqual(["stale-token-1", "fresh-token-2"]);
+  expect(seenRequestIds[0]).toBeTruthy();
+  expect(seenRequestIds[0]).toBe(seenRequestIds[1]);
+  expect(result.request_id).toBe(seenRequestIds[0]!);
+
+  // Validation errors mentioning "token" or bare "expired", and non-RemoteError errors,
+  // must NOT trigger a preview block refresh or retry.
+  expect(isStalePreviewTokenError(new RemoteError(-32602, "invalid interaction_token", null))).toBe(true);
+  expect(isStalePreviewTokenError(new RemoteError(-32602, "Field 'token' is required", null))).toBe(false);
+  expect(isStalePreviewTokenError(new RemoteError(-32602, "Offer expired before submission", null))).toBe(false);
+  expect(isStalePreviewTokenError(new Error("Preview capability token expired"))).toBe(false);
+
+  for (const rejected of [
+    new RemoteError(-32602, "Field 'token' is required", null),
+    new RemoteError(-32602, "Offer expired before submission", null),
+    new Error("Preview capability token expired"),
+  ]) {
+    let readCalls = 0;
+    let interactCalls = 0;
+    await expect(
+      interactPreviewWithRefresh({
+        target,
+        scope: "scope-test",
+        interactionToken: "tok-valid",
+        action: "approve",
+        payload: { confirmed: true },
+        interact: async () => {
+          interactCalls += 1;
+          throw rejected;
+        },
+        read: async () => {
+          readCalls += 1;
+          return refreshedBlock;
+        },
+      }),
+    ).rejects.toThrow(rejected.message);
+    expect(interactCalls).toBe(1);
+    expect(readCalls).toBe(0);
+  }
+
+  // Interactive card state cache preserves edits across collapse/expand, isolates scopes, and clears on reset.
+  const stateKeyA = previewInteractiveStateKey(target, "session-a");
+  const stateKeyB = previewInteractiveStateKey(target, "session-b");
+  expect(stateKeyA).not.toBe(stateKeyB);
+  setPreviewInteractiveState(stateKeyA, {
+    selectedFormIdx: 1,
+    fieldValues: { "blk-1:tune:rating": 4 },
+    numberDrafts: { "blk-1:tune:rating": "4" },
+    controlStatuses: { approve: { state: "sent", delivery: "at_boundary" } },
+    lastSubmittedAt: { approve: 12345 },
+  });
+  expect(getPreviewInteractiveState(stateKeyA)?.fieldValues["blk-1:tune:rating"]).toBe(4);
+  expect(getPreviewInteractiveState(stateKeyB)).toBeUndefined();
+  clearPreviewBlockCache();
+  expect(getPreviewInteractiveState(stateKeyA)).toBeUndefined();
 });

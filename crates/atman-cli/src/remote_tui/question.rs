@@ -250,7 +250,19 @@ async fn draft(
                 super::settings::spawn_mutate_local_provider(mutation, request.replies);
             }
             TuiControl::MutateSettings(mutation) => {
-                super::mutate_local_settings(mutation, request.replies);
+                if let atman_tui::settings::SettingsMutation::PromptSuggestion { enabled } =
+                    mutation.action
+                {
+                    super::mutate_remote_prompt_suggestion(
+                        origin.clients.borrow().clone(),
+                        mutation,
+                        enabled,
+                        None,
+                        request.replies,
+                    );
+                } else {
+                    super::mutate_local_settings(mutation, request.replies);
+                }
             }
             _ => {
                 let _ = request.replies.send(TuiCommand::Toast {
@@ -945,7 +957,19 @@ async fn live(
                 super::settings::spawn_mutate_local_provider(mutation, request.replies);
             }
             TuiControl::MutateSettings(mutation) => {
-                super::mutate_local_settings(mutation, request.replies);
+                if let atman_tui::settings::SettingsMutation::PromptSuggestion { enabled } =
+                    mutation.action
+                {
+                    super::mutate_remote_prompt_suggestion(
+                        client.clone(),
+                        mutation,
+                        enabled,
+                        None,
+                        request.replies,
+                    );
+                } else {
+                    super::mutate_local_settings(mutation, request.replies);
+                }
             }
             _ => {
                 let _ = request.replies.send(TuiCommand::Toast {

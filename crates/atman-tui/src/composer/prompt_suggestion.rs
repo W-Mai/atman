@@ -66,12 +66,41 @@ impl AppState {
         false
     }
 
+    pub(crate) fn remote_prompt_suggestion_setting(&self) -> Option<bool> {
+        self.items
+            .remote
+            .prompt_suggestion
+            .or_else(|| {
+                self.items
+                    .remote
+                    .composer
+                    .as_ref()
+                    .and_then(|composer| composer.prompt_suggestion)
+            })
+            .or_else(|| {
+                self.question
+                    .as_ref()
+                    .and_then(|ask| ask.remote_prompt_suggestion)
+            })
+    }
+
+    pub(crate) fn prompt_suggestion_enabled(&self) -> bool {
+        if self.active_host_alias().is_some() || self.settings.is_remote() {
+            return self.remote_prompt_suggestion_setting().unwrap_or(true);
+        }
+        if self.settings.config().is_ok() {
+            self.settings.render_preferences().prompt_suggestion
+        } else {
+            self.render_preferences().prompt_suggestion
+        }
+    }
+
     pub(crate) fn eligible_prompt_suggestion_key(
         &self,
         editor: &InputEditor,
         composer_focused: bool,
     ) -> Option<PromptSuggestionKey> {
-        if !composer_focused || !self.render_preferences().prompt_suggestion {
+        if !composer_focused || !self.prompt_suggestion_enabled() {
             return None;
         }
         if !editor.buf().is_empty()
@@ -440,18 +469,39 @@ mod tests {
         assert_eq!(before.input_rect, after.input_rect);
 
         let mut terminal = Terminal::new(TestBackend::new(80, 10)).unwrap();
-        terminal
-            .draw(|frame| render_composer(frame, &mut ui, &editor, &after))
-            .unwrap();
-        let buffer = terminal.backend().buffer();
         let editing = crate::layout::input_editor_rect(after.input_rect);
-        let row: String = (editing.x..editing.right())
-            .map(|x| buffer[(x, editing.y)].symbol())
-            .collect();
-        assert!(
-            row.contains("run cargo test next") && row.contains("→"),
-            "focused empty composer should render dim ghost prompt, got: {row:?}"
-        );
+        for theme in crate::theme::Theme::test_modes() {
+            theme.with(|| {
+                terminal
+                    .draw(|frame| render_composer(frame, &mut ui, &editor, &after))
+                    .unwrap();
+                let buffer = terminal.backend().buffer();
+                let row: String = (editing.x..editing.right())
+                    .map(|x| buffer[(x, editing.y)].symbol())
+                    .collect();
+                assert!(
+                    row.contains("run cargo test next") && row.contains("→"),
+                    "focused empty composer should render ghost prompt, got: {row:?}"
+                );
+                let first_cell = &buffer[(editing.x, editing.y)];
+                assert_eq!(first_cell.fg, theme.work_meta_fg.into());
+                assert!(!first_cell.modifier.contains(ratatui::style::Modifier::DIM));
+
+                let arrow_x = (editing.x..editing.right())
+                    .find(|&x| buffer[(x, editing.y)].symbol() == "→")
+                    .expect("expected trailing arrow cell");
+                let expected_hint_fg = match theme.mode {
+                    crate::theme::ThemeMode::Dark => theme.work_boundary_fg.into(),
+                    crate::theme::ThemeMode::Light => theme.meta_fg.into(),
+                };
+                assert_eq!(buffer[(arrow_x, editing.y)].fg, expected_hint_fg);
+                assert!(
+                    !buffer[(arrow_x, editing.y)]
+                        .modifier
+                        .contains(ratatui::style::Modifier::DIM)
+                );
+            });
+        }
 
         // Unfocused composer must render blank editing cells.
         ui.app.composer_focused = false;
@@ -465,6 +515,78 @@ mod tests {
         assert!(
             row.trim().is_empty(),
             "unfocused composer must not render ghost prompt, got: {row:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn remote_view_prompt_suggestion_ignores_local_disabled_setting_and_tracks_remote_state() {
+        let (mut ui, key) = remote_idle_state();
+        let editor = InputEditor::default();
+
+        // Local presentation_settings has prompt_suggestion = false, but the view is attached to a
+        // remote host whose setting is unknown (defaults to true) or enabled.
+        let local_dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            local_dir.path().join("config.toml"),
+            "[composer]\nprompt_suggestion = false\n",
+        )
+        .unwrap();
+        let local_hub = atman_runtime::config_hub::ConfigHub::from_config_dir(local_dir.path());
+        local_hub.reload().unwrap();
+        let mut local_source = crate::settings::SettingsSource::from(local_hub);
+        let _ = local_source.settled().await;
+        assert!(!local_source.render_preferences().prompt_suggestion);
+        ui.app.presentation_settings = Some(local_source);
+
+        assert!(ui.app.prompt_suggestion_enabled());
+        assert_eq!(
+            ui.app.eligible_prompt_suggestion_key(&editor, true),
+            Some(key.clone())
+        );
+
+        // Remote `:prompt-suggestion` preference read reflects the remote host value (On = 0),
+        // not local ConfigHub (Off = 1).
+        let mut read = crate::settings::PreferenceRead::start(
+            crate::settings::Preference::PromptSuggestion,
+            ui.app.settings.clone(),
+            None,
+            Some(ui.app.prompt_suggestion_enabled()),
+        )
+        .unwrap();
+        let (_, selected) = read.next().await.unwrap();
+        assert_eq!(selected, 0);
+
+        // Remote host disables prompt suggestions -> eligibility gates off immediately,
+        // and reopening `:prompt-suggestion` selects Off (1).
+        ui.app.items.remote.prompt_suggestion = Some(false);
+        assert!(!ui.app.prompt_suggestion_enabled());
+        assert_eq!(ui.app.eligible_prompt_suggestion_key(&editor, true), None);
+
+        let mut read_off = crate::settings::PreferenceRead::start(
+            crate::settings::Preference::PromptSuggestion,
+            ui.app.settings.clone(),
+            None,
+            Some(ui.app.prompt_suggestion_enabled()),
+        )
+        .unwrap();
+        let (_, selected_off) = read_off.next().await.unwrap();
+        assert_eq!(selected_off, 1);
+
+        // Stale composer snapshot with previously-observed value does not clobber explicit toggle;
+        // an authoritative change from the remote host updates state cleanly.
+        ui.app
+            .items
+            .remote
+            .observe_composer_prompt_suggestion(Some(false));
+        assert!(!ui.app.prompt_suggestion_enabled());
+        ui.app
+            .items
+            .remote
+            .observe_composer_prompt_suggestion(Some(true));
+        assert!(ui.app.prompt_suggestion_enabled());
+        assert_eq!(
+            ui.app.eligible_prompt_suggestion_key(&editor, true),
+            Some(key)
         );
     }
 }

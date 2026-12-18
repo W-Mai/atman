@@ -96,6 +96,7 @@ pub struct QuickAsk {
     /// A resolved model identifier, never an alias whose global binding can change.
     pub model: String,
     pub remote_host: Option<RemoteHost>,
+    pub remote_prompt_suggestion: Option<bool>,
     state: Arc<Mutex<State>>,
 }
 
@@ -122,6 +123,7 @@ impl QuickAsk {
             source,
             model,
             remote_host: None,
+            remote_prompt_suggestion: None,
         }
     }
 

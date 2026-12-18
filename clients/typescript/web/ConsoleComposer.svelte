@@ -1055,7 +1055,7 @@
     align-items: baseline;
     pointer-events: none;
     user-select: none;
-    color: var(--faint);
+    color: var(--ghost-fg);
     overflow: hidden;
     min-inline-size: 0;
   }
@@ -1078,8 +1078,8 @@
     position: absolute;
     inset-block-start: 0.35rem;
     inset-inline-end: 0.45rem;
-    min-inline-size: 36px;
-    min-block-size: 36px;
+    min-inline-size: 40px;
+    min-block-size: 40px;
     border: 1px solid var(--line);
     border-radius: 0;
     background: var(--surface);
@@ -1218,7 +1218,7 @@
   }
   @media (pointer: coarse) {
     .editor-stack > textarea, .ghost-overlay { font-size: max(1rem, 16px); }
-    .ghost-overlay { padding-inline-end: 3rem; }
+    .ghost-overlay { padding-inline-end: 3.25rem; }
     .ghost-key { display: none; }
     .ghost-accept-touch { display: inline-flex; align-items: center; justify-content: center; }
     .console-button, .model { min-block-size: 40px; }

@@ -19,7 +19,7 @@ import type { Lease, State as ProjectionState } from "./live-projection.ts";
 import { sameHistoryHead } from "./history-controller.ts";
 import type { HistoryBinding, HistoryController } from "./history-controller.ts";
 import { PreferenceEditor, type PreferenceEditorView, type PreferenceReceipts } from "./preference-editor.ts";
-import { createPromptSuggestionController, hasCompletedExchange } from "./prompt-suggestion-display.ts";
+import { createPromptSuggestionController, evaluatePromptSuggestionKey, syncPromptSuggestionFromHost } from "./prompt-suggestion-display.ts";
 import { maxRecoverySlots, sameRecovery } from "./tab-drafts.ts";
 import type { Draft, DraftAttachments, DraftContent, PendingDraft, RecoveryIdentity, RecoverySlot } from "./tab-drafts.ts";
 import { recordArtifacts, type ArtifactTargets, type ReadArtifact } from "./tool-output.ts";
@@ -161,6 +161,14 @@ type ConversationOptions = {
   previewInteract?: boolean;
   /** The daemon has `flow.prompt_suggestion`. Enables focused next-turn ghost prompt suggestions. */
   promptSuggestions?: boolean;
+  /** Execution, Goal, and open interaction state gating prompt suggestion eligibility. */
+  suggestionState?: {
+    changes: EventTarget;
+    execution: () => Dtos["FlowExecutionResponse"] | undefined;
+    requireExecution?: boolean;
+    goal?: () => Dtos["OverviewGoal"] | null | undefined;
+    hasOpenInteraction?: () => boolean;
+  };
   operator?: Pick<import("./OperatorPanels.svelte").OperatorPanelsTarget, "history" | "goals" | "memory" | "knowledgeEdit" | "knowledgeOrganize" | "mcp" | "mcpBrowser" | "mcpConfig" | "mediaSettings" | "providers" | "providerLogin" | "providerAccount" | "providerTest" | "definitions" | "modelTest" | "storage" | "workspace" | "worktrees" | "changeWorktree" | "inboxHistory" | "links" | "previews" | "management" | "directory" | "watchers" | "cancelWatcher" | "saveWatcher" | "timers" | "cancelTimer" | "flowAt" | "navigateTo" | "suggest" | "goalReceipts" | "refreshed">;
   history?: HistoryController;
   fork?: (request: Dtos["ForkSourceReviewRequest"], trigger: HTMLButtonElement, current: () => boolean,
@@ -260,6 +268,7 @@ export function showConversation(
     flow, closed, () => settings, syncComposer, refreshSettings, options.preferenceReceipt,
   );
   const devicePreferences = options.deviceInput && preferences !== undefined;
+  let composerSettled = !options.console || (Boolean(options.deviceInput) && !devicePreferences);
 
   function visibleSettings(value: Dtos["FlowComposerResponse"]): ConsoleSettings {
     if (!devicePreferences) return value;
@@ -274,13 +283,21 @@ export function showConversation(
     try {
       const { result } = await (preferences ? flow.prepareComposer({ signal: closed }) : flow.composer({}, { signal: closed }));
       if (!closed.aborted && edition === settingsEdition) {
+        if (typeof result.prompt_suggestion === "boolean") {
+          syncPromptSuggestionFromHost(result.prompt_suggestion);
+        }
         const motionChanged = settings?.metrics_animation !== result.metrics_animation;
         settings = result;
+        composerSettled = true;
         syncComposer();
         if (motionChanged && page) syncTranscript();
       }
     } catch {
-      // Keep the last confirmed settings during a temporary read failure.
+      // Keep the last confirmed settings during a temporary read failure, but unblock suggestions once settled.
+      if (!closed.aborted && edition === settingsEdition && !composerSettled) {
+        composerSettled = true;
+        syncComposer();
+      }
     }
   }
 
@@ -631,7 +648,12 @@ export function showConversation(
         if (devicePreferences && !settings?.origins) await refreshSettings();
         if (!isCurrent() || !options.active() || signal.aborted || !settings?.origins) return;
         const { result } = await flow.composer({ catalog_query: query }, { signal: AbortSignal.any([signal, closed]) });
-        if (isCurrent() && options.active() && !signal.aborted) return visibleSettings(result);
+        if (isCurrent() && options.active() && !signal.aborted) {
+          if (typeof result.prompt_suggestion === "boolean") {
+            syncPromptSuggestionFromHost(result.prompt_suggestion);
+          }
+          return visibleSettings(result);
+        }
       },
       editPreference: (revision, edit) => {
         if (devicePreferences && edit.field !== "model" && edit.field !== "reasoning") return;
@@ -701,14 +723,29 @@ export function showConversation(
   const promptSuggestions = createPromptSuggestionController(() => syncComposer());
 
   function promptSuggestionKey(): string | undefined {
-    if (!options.promptSuggestions || !options.console || closed.aborted || !verified || !page) return undefined;
-    if (!options.active()) return undefined;
-    if (draft.busy || draft.pending !== undefined || draft.text !== "" || draft.attachments !== undefined) return undefined;
-    if (shown?.active != null) return undefined;
-    if ((inbox?.snapshot()?.page?.total ?? 0) > 0) return undefined;
-    if (options.approvals?.current()?.attention) return undefined;
-    if (!hasCompletedExchange(items)) return undefined;
-    return `${flow.address.session_id}/${flow.address.instance_id}/${page.head.branch}/${page.head.version}/${page.source.cursor.sequence}/${page.source.cursor.digest}`;
+    const state = options.suggestionState;
+    return evaluatePromptSuggestionKey({
+      enabled: Boolean(options.promptSuggestions),
+      hasConsole: Boolean(options.console),
+      aborted: closed.aborted,
+      verified,
+      active: options.active(),
+      composerSettled,
+      address: flow.address,
+      page,
+      items,
+      draftBusy: Boolean(draft.busy),
+      draftPending: draft.pending !== undefined,
+      draftText: draft.text,
+      hasAttachments: draft.attachments !== undefined,
+      hasLiveDraft: shown?.active != null,
+      inboxTotal: inbox?.snapshot()?.page?.total ?? 0,
+      hasApprovalAttention: Boolean(options.approvals?.current()?.attention),
+      execution: state?.execution(),
+      ...(state?.requireExecution !== undefined ? { requireExecution: state.requireExecution } : {}),
+      goal: state?.goal?.(),
+      hasOpenInteraction: Boolean(state?.hasOpenInteraction?.()),
+    });
   }
 
   function syncComposer(): void {
@@ -1559,6 +1596,7 @@ export function showConversation(
   }
   document.addEventListener("visibilitychange", syncComposer, { signal: closed });
   options.approvals?.changes.addEventListener("change", syncComposer, { signal: closed });
+  options.suggestionState?.changes.addEventListener("change", syncComposer, { signal: closed });
   options.settingsFocus?.addEventListener("change", refreshFocusedSettings, { signal: closed });
   options.settingsFocus?.addEventListener("change", refreshArtifactFocus, { signal: closed });
   options.settingsFocus?.addEventListener("change", syncComposer, { signal: closed });

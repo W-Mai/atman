@@ -17,11 +17,11 @@ import { QuestionWindow, type QuestionControls, questionImageMethod, questionKee
 import { showConversation } from "./conversation.ts";
 import type { ConversationDraftView, ConversationMemory, ConversationSeed } from "./conversation.ts";
 import { ConversationReading } from "./conversation-reading.ts";
-import { ExecutionActivity } from "./execution-activity.ts";
-import { FlowOverview } from "./flow-overview.ts";
+import { ExecutionActivity, type ActivityView } from "./execution-activity.ts";
+import { FlowOverview, type OverviewView } from "./flow-overview.ts";
 import { historyDialog } from "./history-dialog.ts";
 import type { InboxControls } from "./inbox.ts";
-import { InteractionActivity } from "./interaction-activity.ts";
+import { InteractionActivity, type InteractionView } from "./interaction-activity.ts";
 import { PreferenceReceipts } from "./preference-editor.ts";
 import { mergeFlowPages } from "./session-catalog.ts";
 import { sharedConsole } from "./shared-console.ts";
@@ -175,17 +175,35 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   let nativeNotifications: NativeNotificationControls | undefined;
   let activityTarget: { flow: FlowClient; label: string; resourcesOnly?: true } | undefined;
   let approvalView: ApprovalView | undefined;
+  let activityView: ActivityView | undefined;
+  let interactionView: InteractionView | undefined;
+  let overviewView: OverviewView | undefined;
   let noticeApproval: string | undefined;
   const approvalChanges = new EventTarget();
-  const overview = new FlowOverview(presentOverview);
+  const suggestionChanges = new EventTarget();
+  const notifySuggestionState = () => suggestionChanges.dispatchEvent(new Event("change"));
+  const overview = new FlowOverview((view) => {
+    overviewView = view;
+    presentOverview(view);
+    notifySuggestionState();
+  });
   bindOverviewActions({ refresh: () => overview.refresh(), visible: (value) => overview.visible(value) });
-  const activity = new ExecutionActivity((view) => { presentActivity(view); input?.presentActivity(view); }, storage);
+  const activity = new ExecutionActivity((view) => {
+    activityView = view;
+    presentActivity(view);
+    input?.presentActivity(view);
+    notifySuggestionState();
+  }, storage);
   bindActivityActions({
     refresh: () => activity.refresh(),
     issue: (view, action) => activity.issue(view, action),
     retry: (view) => activity.retry(view),
   });
-  const interactions = new InteractionActivity(presentInteractions, storage);
+  const interactions = new InteractionActivity((view) => {
+    interactionView = view;
+    presentInteractions(view);
+    notifySuggestionState();
+  }, storage);
   bindInteractionActions({
     refresh: () => interactions.refresh(),
     check: (view) => interactions.check(view),
@@ -662,6 +680,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     activityTarget = undefined;
     syncActivity();
     const flow = source.client.flow(id);
+    const key = `${flow.address.session_id}/${flow.address.instance_id}`;
     const cached = memory.get(id);
     const console = input;
     feedback("Loading conversation", true);
@@ -675,7 +694,20 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       reading: { archive: reading, scope: source.device.id },
       active: () => read === view && binding === source && !activeQuestion,
       settingsFocus: focusChanges,
-      ...(source.promptSuggestions ? { promptSuggestions: true } : {}),
+      ...(source.promptSuggestions ? {
+        promptSuggestions: true,
+        suggestionState: {
+          changes: suggestionChanges,
+          requireExecution: Boolean(source.execution),
+          execution: () => read === view && activityTarget?.flow === flow && activityView?.key === key
+            ? activityView.observed : undefined,
+          goal: () => read === view && activityTarget?.flow === flow && overviewView?.key === key
+            ? overviewView.snapshot?.goal : undefined,
+          hasOpenInteraction: () => read === view && activityTarget?.flow === flow &&
+            interactionView?.key.startsWith(`${key}/`)
+            ? Boolean(interactionView.attention) : false,
+        },
+      } : {}),
       ...(source.live ? { live: true } : {}),
       ...source.workDetails,
       ...(source.images ? { images: true } : {}),

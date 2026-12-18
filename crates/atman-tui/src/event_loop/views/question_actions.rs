@@ -263,6 +263,9 @@ impl Workspace {
                 .context("Select a model before asking")?;
                 let mut question = QuickAsk::new(source, model);
                 question.remote_host = host;
+                if question.remote_host.is_some() {
+                    question.remote_prompt_suggestion = ui.app.remote_prompt_suggestion_setting();
+                }
                 question.initialize(
                     ui.app.input_reasoning.clone(),
                     selection,

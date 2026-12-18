@@ -64,6 +64,8 @@ pub(crate) struct RemoteDocument {
     turn_workflows: HashMap<u64, ConversationUsageLocator>,
     pub(crate) mcp_counts: Option<(usize, usize)>,
     pub(crate) composer: Option<Arc<FlowComposerResponse>>,
+    pub(crate) prompt_suggestion: Option<bool>,
+    composer_prompt_suggestion: Option<bool>,
     pub(crate) question_models: Option<(
         String,
         Arc<atman_proto::questions::QuestionModelOptionsResponse>,
@@ -97,6 +99,16 @@ impl RemoteDocument {
 
     pub(super) fn has_drafts(&self) -> bool {
         !self.previews.is_empty()
+    }
+
+    pub(crate) fn observe_composer_prompt_suggestion(&mut self, value: Option<bool>) {
+        if let Some(enabled) = value {
+            if self.composer_prompt_suggestion != Some(enabled) || self.prompt_suggestion.is_none()
+            {
+                self.composer_prompt_suggestion = Some(enabled);
+                self.prompt_suggestion = Some(enabled);
+            }
+        }
     }
 }
 
@@ -328,6 +340,13 @@ impl FlowViewModel {
             .as_ref()
             .filter(|_| remote.disconnected.is_none())
             .and_then(|resources| resources.composer.clone());
+        let composer_prompt_suggestion = self
+            .remote
+            .composer
+            .as_ref()
+            .and_then(|composer| composer.prompt_suggestion);
+        self.remote
+            .observe_composer_prompt_suggestion(composer_prompt_suggestion);
         if let Some(resources) = &remote.context {
             self.remote.mcp_counts = resources.mcp_counts;
         }

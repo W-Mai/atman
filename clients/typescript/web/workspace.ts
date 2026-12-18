@@ -27,10 +27,10 @@ import { hostCatalogApi } from "./host-catalog.ts";
 import { sameHistoryHead } from "./history-controller.ts";
 import { historyDialog } from "./history-dialog.ts";
 import { showConversation } from "./conversation.ts";
-import { FlowOverview } from "./flow-overview.ts";
-import { ExecutionActivity } from "./execution-activity.ts";
+import { FlowOverview, type OverviewView } from "./flow-overview.ts";
+import { ExecutionActivity, type ActivityView } from "./execution-activity.ts";
 import { ApprovalActivity } from "./approval-activity.ts";
-import { InteractionActivity } from "./interaction-activity.ts";
+import { InteractionActivity, type InteractionView } from "./interaction-activity.ts";
 import type { ApprovalView } from "./approval-activity.ts";
 import type { HostSettingsTarget } from "./host-settings.ts";
 import { chooseTheme, currentChoice, type ThemeChoice } from "./theme.ts";
@@ -133,13 +133,28 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     bindInteractionActions,
   } = elements;
 
-  const overview = new FlowOverview(presentOverview, flow => goalPanelSupported ? () => {
+  let overviewView: OverviewView | undefined;
+  let activityView: ActivityView | undefined;
+  let interactionView: InteractionView | undefined;
+  const suggestionChanges = new EventTarget();
+  const notifySuggestionState = () => suggestionChanges.dispatchEvent(new Event("change"));
+
+  const overview = new FlowOverview((view) => {
+    overviewView = view;
+    presentOverview(view);
+    notifySuggestionState();
+  }, flow => goalPanelSupported ? () => {
     const key = flow.address.session_id + "/" + flow.address.instance_id;
     const control = [...shell.querySelectorAll<HTMLButtonElement>("[data-active-pane] [data-command=goal]")].find(node => node.dataset.flow === key);
     control?.click();
   } : undefined);
   bindOverviewActions({ refresh: () => overview.refresh(), visible: (value) => overview.visible(value) });
-  const activity = new ExecutionActivity((view) => { presentActivity(view); input.presentActivity(view); }, tabStorage());
+  const activity = new ExecutionActivity((view) => {
+    activityView = view;
+    presentActivity(view);
+    input.presentActivity(view);
+    notifySuggestionState();
+  }, tabStorage());
   bindActivityActions({
     refresh: () => activity.refresh(),
     issue: (view, action) => activity.issue(view, action),
@@ -164,7 +179,11 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     check: (view) => approvals.check(view),
     dismissPending: (view) => approvals.dismissPending(view),
   });
-  const interactions = new InteractionActivity(presentInteractions, tabStorage());
+  const interactions = new InteractionActivity((view) => {
+    interactionView = view;
+    presentInteractions(view);
+    notifySuggestionState();
+  }, tabStorage());
   bindInteractionActions({
     startCompact: view => interactions.startCompact(view),
     refresh: () => interactions.refresh(),
@@ -2333,7 +2352,25 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
           .catch(() => { if (current()) notify("Source conversation is unavailable.", false, true); });
       } } : {}),
       ...(questionsSupported ? { askQuestion: (page) => openQuestionWindow(flow, page, read) } : {}),
-      ...(promptSuggestionsSupported ? { promptSuggestions: true } : {}),
+      ...(promptSuggestionsSupported ? {
+        promptSuggestions: true,
+        suggestionState: {
+          changes: suggestionChanges,
+          requireExecution: activitySupported,
+          execution: () => activityTargets.get(read)?.flow === flow &&
+            (activeWindow === undefined ? conversationRead : windowReads.get(activeWindow)) === read &&
+            activityView?.key === key
+            ? activityView.observed : undefined,
+          goal: () => activityTargets.get(read)?.flow === flow &&
+            (activeWindow === undefined ? conversationRead : windowReads.get(activeWindow)) === read &&
+            overviewView?.key === key
+            ? overviewView.snapshot?.goal : undefined,
+          hasOpenInteraction: () => activityTargets.get(read)?.flow === flow &&
+            (activeWindow === undefined ? conversationRead : windowReads.get(activeWindow)) === read &&
+            interactionView?.key.startsWith(`${key}/`)
+            ? Boolean(interactionView.attention) : false,
+        },
+      } : {}),
       active: () => !openingSession && !read.signal.aborted &&
         (activeWindow === undefined ? conversationRead : windowReads.get(activeWindow)) === read,
       settingsFocus,

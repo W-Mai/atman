@@ -442,14 +442,17 @@ pub(crate) fn render_composer(
             let width = editing.width as usize;
             let hint = " →";
             let hint_w = crate::width::width(hint);
-            let ghost_style = ratatui::style::Style::default()
-                .fg(theme.subtle_fg.into())
-                .add_modifier(ratatui::style::Modifier::DIM);
+            let ghost_style = ratatui::style::Style::default().fg(theme.work_meta_fg.into());
+            let hint_fg = match theme.mode {
+                crate::theme::ThemeMode::Dark => theme.work_boundary_fg,
+                crate::theme::ThemeMode::Light => theme.meta_fg,
+            };
+            let hint_style = ratatui::style::Style::default().fg(hint_fg.into());
             let line = if width > hint_w + 4 {
                 let clipped = crate::width::truncate(ghost, width - hint_w);
                 ratatui::text::Line::from(vec![
                     ratatui::text::Span::styled(clipped, ghost_style),
-                    ratatui::text::Span::styled(hint, ghost_style),
+                    ratatui::text::Span::styled(hint, hint_style),
                 ])
             } else {
                 ratatui::text::Line::from(ratatui::text::Span::styled(

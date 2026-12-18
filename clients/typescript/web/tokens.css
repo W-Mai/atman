@@ -41,6 +41,7 @@
   --fg: #202020;
   --muted: #4f5660;
   --faint: #5c636b;
+  --ghost-fg: #8a929c;
   --work-title: #4e545e;
   --work-meta: #5c636b;
   --project-title: #202020;
@@ -95,6 +96,7 @@
   --fg: #d4d4d4;
   --muted: #9a9a9a;
   --faint: #969696;
+  --ghost-fg: #6f7785;
   --work-title: #a0a0a0;
   --work-meta: #8c8c8c;
   --project-title: #d4d4d4;

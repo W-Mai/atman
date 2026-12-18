@@ -52,6 +52,47 @@ export function hasCompletedExchange(items: readonly Dtos["ConversationItem"][])
   return false;
 }
 
+export type PromptSuggestionEligibilityInput = Readonly<{
+  enabled: boolean;
+  hasConsole: boolean;
+  aborted: boolean;
+  verified: boolean;
+  active: boolean;
+  composerSettled: boolean;
+  address: Dtos["FlowAddress"];
+  page: Dtos["ConversationPage"] | undefined;
+  items: readonly Dtos["ConversationItem"][];
+  draftBusy: boolean;
+  draftPending: boolean;
+  draftText: string;
+  hasAttachments: boolean;
+  hasLiveDraft: boolean;
+  inboxTotal: number;
+  hasApprovalAttention: boolean;
+  execution: Dtos["FlowExecutionResponse"] | undefined;
+  requireExecution?: boolean;
+  goal: Dtos["OverviewGoal"] | null | undefined;
+  hasOpenInteraction: boolean;
+}>;
+
+export function evaluatePromptSuggestionKey(input: PromptSuggestionEligibilityInput): string | undefined {
+  if (!input.enabled || !input.hasConsole || input.aborted || !input.verified || !input.page) return undefined;
+  if (!input.active || !input.composerSettled) return undefined;
+  if (input.draftBusy || input.draftPending || input.draftText !== "" || input.hasAttachments) return undefined;
+  if (input.hasLiveDraft) return undefined;
+  if (input.inboxTotal > 0) return undefined;
+  if (input.hasApprovalAttention) return undefined;
+  if (input.requireExecution) {
+    if (input.execution?.phase !== "idle") return undefined;
+  } else if (input.execution && input.execution.phase !== "idle") {
+    return undefined;
+  }
+  if (input.goal?.status === "active") return undefined;
+  if (input.hasOpenInteraction) return undefined;
+  if (!hasCompletedExchange(input.items)) return undefined;
+  return `${input.address.session_id}/${input.address.instance_id}/${input.page.head.branch}/${input.page.head.version}/${input.page.source.cursor.sequence}/${input.page.source.cursor.digest}`;
+}
+
 export type PromptSuggestionController = Readonly<{
   sync: (key: string | undefined, request: (signal: AbortSignal) => Promise<string | null | undefined>) => void;
   visible: (key: string | undefined) => string | undefined;
@@ -84,7 +125,11 @@ export function createPromptSuggestionController(onChange: () => void, debounceM
       subscribed = true;
       return;
     }
-    if (!enabled) cancelPending();
+    if (!enabled) {
+      cancelPending();
+    } else if (cachedText === undefined) {
+      cachedKey = undefined;
+    }
     if (!disposed) onChange();
   });
 

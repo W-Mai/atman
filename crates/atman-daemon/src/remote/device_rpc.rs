@@ -524,7 +524,8 @@ async fn route(
             result.map_err(|_| JsonRpcError::application("model settings are unavailable"))
         }
         DeviceRequest::PromptSuggestion(request) => {
-            let result = flow_service::prompt_suggestion::flow(&state, request).await;
+            let result =
+                flow_service::prompt_suggestion::flow_for(&state, request, forwarded).await;
             check(authority, data, session, required).await?;
             result.map_err(|_| JsonRpcError::application("prompt suggestion is unavailable"))
         }

@@ -113,6 +113,19 @@ pub(crate) enum Preference {
 }
 
 impl Preference {
+    pub(crate) fn prompt_suggestion_selection(
+        enabled: bool,
+    ) -> (atman_runtime::form::FormKind, usize) {
+        (
+            atman_runtime::form::FormKind::SingleSelect {
+                prompt: "Show next-turn prompt suggestions in the focused composer? Accept with →."
+                    .into(),
+                options: vec!["On".into(), "Off".into()],
+            },
+            usize::from(!enabled),
+        )
+    }
+
     fn selection(
         self,
         config: &ConfigHub,
@@ -151,15 +164,12 @@ impl Preference {
                         .map_err(|error| error.to_string())?,
                 ),
             ),
-            Self::PromptSuggestion => (
-                "Show next-turn prompt suggestions in the focused composer? Accept with →.".into(),
-                vec!["On".into(), "Off".into()],
-                usize::from(
-                    !config
-                        .prompt_suggestion_enabled()
-                        .map_err(|error| error.to_string())?,
-                ),
-            ),
+            Self::PromptSuggestion => {
+                let enabled = config
+                    .prompt_suggestion_enabled()
+                    .map_err(|error| error.to_string())?;
+                return Ok(Self::prompt_suggestion_selection(enabled));
+            }
         };
         Ok((FormKind::SingleSelect { prompt, options }, selected))
     }

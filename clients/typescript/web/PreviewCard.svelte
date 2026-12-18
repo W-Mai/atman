@@ -4,7 +4,8 @@
   import PreviewBlockView from "./PreviewBlockView.svelte";
   import {
     getCachedPreviewBlock,
-    invalidateCachedPreviewBlock,
+    interactPreviewWithRefresh,
+    previewInteractiveStateKey,
     setCachedPreviewBlock,
     type InteractPreviewBlock,
     type PreviewBlockRef,
@@ -34,11 +35,11 @@
   let error = $state<string>();
   let attempts = $state(0);
   let alive = true;
-  let refreshController: AbortController | undefined;
+  const destroyController = new AbortController();
 
   onDestroy(() => {
     alive = false;
-    refreshController?.abort();
+    destroyController.abort();
   });
 
   function watch(node: HTMLElement) {
@@ -91,11 +92,12 @@
   });
   const heading = $derived(payloadTitle ?? ref.title ?? loaded?.topic_title ?? ref.topicId);
   const kind = $derived(loaded?.block.kind ?? ref.kind ?? "preview");
-
-  function isStaleTokenError(err: unknown): boolean {
-    const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
-    return msg.includes("capability token") || msg.includes("interaction_token") || msg.includes("expired");
-  }
+  const hasMarkdownContent = $derived.by(() => {
+    if (!loaded || loaded.block.kind !== "markdown") return true;
+    const raw = (loaded.block.payload as Record<string, unknown> | undefined)?.content;
+    return typeof raw === "string" && raw.trim().length > 0;
+  });
+  const showKindBadge = $derived(!(kind === "markdown" && !hasMarkdownContent));
 
   async function handleInteract(
     action: string,
@@ -106,42 +108,28 @@
     }
     const target = ref;
     const cacheScope = scope;
-    try {
-      return await interact({
-        projectId: target.projectId,
-        topicId: target.topicId,
-        blockId: target.blockId,
-        interactionToken: loaded.interaction_token,
-        action,
-        payload,
-      });
-    } catch (err) {
-      if (!isStaleTokenError(err) || !alive) throw err;
-      invalidateCachedPreviewBlock(target, cacheScope);
-      refreshController?.abort();
-      const controller = refreshController = new AbortController();
-      const refreshed = await read(target.projectId, target.topicId, target.blockId, controller.signal);
-      if (!alive || controller.signal.aborted) throw err;
-      setCachedPreviewBlock(target, refreshed, cacheScope);
-      if (ref.projectId === target.projectId && ref.topicId === target.topicId && ref.blockId === target.blockId) {
-        loaded = refreshed;
-      }
-      if (!refreshed.interaction_token) throw err;
-      return await interact({
-        projectId: target.projectId,
-        topicId: target.topicId,
-        blockId: target.blockId,
-        interactionToken: refreshed.interaction_token,
-        action,
-        payload,
-      }, controller.signal);
-    }
+    return interactPreviewWithRefresh({
+      target,
+      scope: cacheScope,
+      interactionToken: loaded.interaction_token,
+      action,
+      payload,
+      interact,
+      read,
+      isAlive: () => alive,
+      createRefreshSignal: () => destroyController.signal,
+      onRefreshed: (refreshed) => {
+        if (ref.projectId === target.projectId && ref.topicId === target.topicId && ref.blockId === target.blockId) {
+          loaded = refreshed;
+        }
+      },
+    });
   }
 </script>
 
 <section class="preview-card" aria-label={`Preview: ${heading}`} {@attach watch}>
   <header class="preview-card-head">
-    <span class="preview-badge">▣ {kind}</span>
+    <span class="preview-badge">{showKindBadge ? `▣ ${kind}` : "▣"}</span>
     <strong class="preview-title">{heading}</strong>
     <span class="preview-topic">{ref.topicId}</span>
     <span class="preview-head-actions">
@@ -160,6 +148,7 @@
       <PreviewBlockView
         block={loaded.block}
         title={heading}
+        stateKey={previewInteractiveStateKey(ref, scope)}
         interactionToken={token}
         oninteract={interact && token ? handleInteract : undefined}
       />

@@ -1,4 +1,4 @@
-import type { Dtos, JsonValue } from "../src/index.ts";
+import { RemoteError, type Dtos, type JsonValue } from "../src/index.ts";
 import type { DiagramPalette } from "./diagram-renderer.ts";
 
 export type PreviewBlockRef = Readonly<{
@@ -25,9 +25,23 @@ export type InteractPreviewBlock = (
     interactionToken: string;
     action: string;
     payload: Readonly<Record<string, JsonValue>>;
+    requestId?: string;
   },
   signal?: AbortSignal,
 ) => Promise<Dtos["FlowPreviewInteractResponse"]>;
+
+export type PreviewControlStatus =
+  | Readonly<{ state: "sending" }>
+  | Readonly<{ state: "sent"; delivery: "at_boundary" | "next_turn" }>
+  | Readonly<{ state: "error"; text: string }>;
+
+export type PreviewCardInteractiveState = {
+  selectedFormIdx: number;
+  fieldValues: Record<string, JsonValue>;
+  numberDrafts: Record<string, string>;
+  controlStatuses: Record<string, PreviewControlStatus>;
+  lastSubmittedAt: Record<string, number>;
+};
 
 export type PreviewFieldKind = "confirm" | "single_select" | "multi_select" | "text" | "number";
 
@@ -105,7 +119,9 @@ export function parseBlockWidgets(payload: Record<string, unknown> | null | unde
         out.push({ kind: "kpi", ...(title ? { title } : {}), items });
       }
     } else if (obj.kind === "progress") {
-      const label = typeof obj.label === "string" ? obj.label.trim() : "";
+      const rawLabel = typeof obj.label === "string" ? obj.label.trim() : "";
+      const rawTitle = typeof obj.title === "string" ? obj.title.trim() : "";
+      const label = rawLabel || rawTitle;
       const value = typeof obj.value === "number" && Number.isFinite(obj.value) && obj.value >= 0 ? obj.value : undefined;
       const max = typeof obj.max === "number" && Number.isFinite(obj.max) && obj.max > 0 ? obj.max : 100;
       if (label && value !== undefined) {
@@ -445,8 +461,189 @@ export function invalidateCachedPreviewBlock(
   }
 }
 
+/** Compute a sensible numeric step for bounded/unbounded number fields (parity with TUI `inline_widget.rs`). */
+export function smartNumberStep(min?: number, max?: number): number {
+  if (min !== undefined && max !== undefined && Number.isFinite(min) && Number.isFinite(max)) {
+    const span = Math.abs(max - min);
+    if (span <= 2) return 0.1;
+    if (span <= 20) {
+      if (Math.abs(min - Math.trunc(min)) < 1e-9 && Math.abs(max - Math.trunc(max)) < 1e-9) {
+        return 1;
+      }
+      return 0.5;
+    }
+    if (span <= 100) return 1;
+    if (span <= 1000) return 10;
+    return Math.max(1, Math.round(span / 20));
+  }
+  return 1;
+}
+
+/**
+ * Identify small non-negative whole-integer scales (2..=10 steps with step == 1, e.g. 1..=5, 0..=9)
+ * that render as directly clickable discrete rating pips (parity with TUI `inline_widget.rs`).
+ */
+export function discreteIntegerScale(
+  min?: number,
+  max?: number,
+): Readonly<{ lo: number; count: number }> | undefined {
+  if (min === undefined || max === undefined) return undefined;
+  if (!Number.isFinite(min) || !Number.isFinite(max) || min < 0) return undefined;
+  if (Math.abs(min - Math.trunc(min)) >= 1e-9 || Math.abs(max - Math.trunc(max)) >= 1e-9) return undefined;
+  if (Math.abs(smartNumberStep(min, max) - 1) >= 1e-9) return undefined;
+  if (Math.abs(min) > Number.MAX_SAFE_INTEGER || Math.abs(max) > Number.MAX_SAFE_INTEGER) return undefined;
+  const lo = Math.round(min);
+  const hi = Math.round(max);
+  if (lo < 0) return undefined;
+  const count = hi - lo + 1;
+  return count >= 2 && count <= 10 ? { lo, count } : undefined;
+}
+
+/** Format a finite number concisely without floating-point drift noise. */
+export function formatNumberDisplay(value: number): string {
+  if (!Number.isFinite(value)) return "";
+  if (Math.abs(value - Math.round(value)) < 1e-6) {
+    return String(Math.round(value));
+  }
+  return value.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
+}
+
+/** Validate and normalize a control field's default value against its kind, options, and bounds. */
+export function defaultPreviewFieldValue(field: PreviewControlField): JsonValue | undefined {
+  switch (field.kind) {
+    case "confirm":
+      return typeof field.defaultValue === "boolean" ? field.defaultValue : false;
+    case "single_select":
+      if (typeof field.defaultValue === "string" && field.options.includes(field.defaultValue)) {
+        return field.defaultValue;
+      }
+      return field.required ? (field.options[0] ?? "") : "";
+    case "multi_select": {
+      if (!Array.isArray(field.defaultValue)) return [];
+      const valid: string[] = [];
+      for (const item of field.defaultValue) {
+        if (typeof item === "string" && field.options.includes(item) && !valid.includes(item)) {
+          valid.push(item);
+          if (field.max !== undefined && valid.length >= field.max) break;
+        }
+      }
+      return valid;
+    }
+    case "number": {
+      const clamp = (raw: number): number => {
+        let val = raw;
+        if (field.min !== undefined && val < field.min) val = field.min;
+        if (field.max !== undefined && val > field.max) val = field.max;
+        if (discreteIntegerScale(field.min, field.max)) return Math.round(val);
+        return val;
+      };
+      if (typeof field.defaultValue === "number" && Number.isFinite(field.defaultValue)) {
+        return clamp(field.defaultValue);
+      }
+      if (!field.required) return undefined;
+      return clamp(field.min ?? 0);
+    }
+    case "text":
+      return typeof field.defaultValue === "string" ? field.defaultValue : "";
+  }
+}
+
+export function isStalePreviewTokenError(err: unknown): boolean {
+  if (!(err instanceof RemoteError)) return false;
+  const msg = err.message.toLowerCase();
+  return msg.includes("capability token") || msg.includes("interaction_token");
+}
+
+/**
+ * Send one preview interaction with a stable `requestId` so a stale-token refresh retry
+ * reuses the exact same idempotency key.
+ */
+export async function interactPreviewWithRefresh(options: {
+  target: Pick<PreviewBlockRef, "projectId" | "topicId" | "blockId">;
+  scope?: string | undefined;
+  interactionToken: string;
+  action: string;
+  payload: Readonly<Record<string, JsonValue>>;
+  interact: InteractPreviewBlock;
+  read: ReadPreviewBlock;
+  onRefreshed?: (refreshed: Dtos["FlowPreviewBlockResponse"]) => void;
+  isAlive?: () => boolean;
+  createRefreshSignal?: () => AbortSignal;
+  requestId?: string;
+}): Promise<Dtos["FlowPreviewInteractResponse"]> {
+  const requestId = options.requestId ?? crypto.randomUUID();
+  try {
+    return await options.interact({
+      projectId: options.target.projectId,
+      topicId: options.target.topicId,
+      blockId: options.target.blockId,
+      interactionToken: options.interactionToken,
+      action: options.action,
+      payload: options.payload,
+      requestId,
+    });
+  } catch (err) {
+    const alive = options.isAlive ? options.isAlive() : true;
+    if (!isStalePreviewTokenError(err) || !alive) throw err;
+    invalidateCachedPreviewBlock(options.target, options.scope);
+    const signal = options.createRefreshSignal?.() ?? new AbortController().signal;
+    const refreshed = await options.read(
+      options.target.projectId,
+      options.target.topicId,
+      options.target.blockId,
+      signal,
+    );
+    if ((options.isAlive && !options.isAlive()) || signal.aborted) throw err;
+    setCachedPreviewBlock(options.target, refreshed, options.scope);
+    options.onRefreshed?.(refreshed);
+    if (!refreshed.interaction_token) throw err;
+    return await options.interact({
+      projectId: options.target.projectId,
+      topicId: options.target.topicId,
+      blockId: options.target.blockId,
+      interactionToken: refreshed.interaction_token,
+      action: options.action,
+      payload: options.payload,
+      requestId,
+    }, signal);
+  }
+}
+
 export function clearPreviewBlockCache(): void {
   blockCache.clear();
+  interactiveStateCache.clear();
+}
+
+const INTERACTIVE_STATE_CACHE_LIMIT = 64;
+const interactiveStateCache = new Map<string, PreviewCardInteractiveState>();
+
+export function previewInteractiveStateKey(
+  ref: Pick<PreviewBlockRef, "projectId" | "topicId" | "blockId">,
+  scope?: string,
+): string {
+  const base = `${ref.projectId}:${ref.topicId}:${ref.blockId}`;
+  return scope ? `${scope}::${base}` : base;
+}
+
+export function getPreviewInteractiveState(key: string): PreviewCardInteractiveState | undefined {
+  const existing = interactiveStateCache.get(key);
+  if (!existing) return undefined;
+  interactiveStateCache.delete(key);
+  interactiveStateCache.set(key, existing);
+  return existing;
+}
+
+export function setPreviewInteractiveState(key: string, state: PreviewCardInteractiveState): void {
+  interactiveStateCache.delete(key);
+  interactiveStateCache.set(key, state);
+  if (interactiveStateCache.size > INTERACTIVE_STATE_CACHE_LIMIT) {
+    const oldest = interactiveStateCache.keys().next().value;
+    if (oldest !== undefined) interactiveStateCache.delete(oldest);
+  }
+}
+
+export function clearPreviewInteractiveStateCache(): void {
+  interactiveStateCache.clear();
 }
 
 export type HtmlPreviewStageHandle = {

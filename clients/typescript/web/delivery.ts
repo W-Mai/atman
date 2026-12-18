@@ -16,6 +16,7 @@ const ENTRY_HEADER = "Runtime entry invocation.";
 const NATIVE_DELIVERY_HEADER = "Runtime inbox delivery.";
 const LEGACY_WATCH_HEADER = "Watcher notifications";
 const LEGACY_CHILD_HEADER = "Child-agent results";
+const PREVIEW_INTERNAL_KEYS = new Set(["request_id", "project_id", "block_id"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -23,6 +24,52 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function asString(value: unknown): string {
   return typeof value === "string" ? value : "";
+}
+
+function nonEmptyField(obj: Record<string, unknown>, keys: readonly string[]): string {
+  for (const key of keys) {
+    const val = obj[key];
+    if (typeof val === "string") {
+      const trimmed = val.trim();
+      if (trimmed) return trimmed;
+    }
+  }
+  return "";
+}
+
+function formatPreviewPayloadValue(val: unknown): string {
+  if (val === null) return "null";
+  if (typeof val === "boolean" || typeof val === "number") return String(val);
+  if (typeof val === "string") return val;
+  if (
+    Array.isArray(val) &&
+    val.every((item) => typeof item === "string" || typeof item === "number" || typeof item === "boolean")
+  ) {
+    return val.map((item) => String(item)).join(", ");
+  }
+  try {
+    return JSON.stringify(val) ?? "{}";
+  } catch {
+    return "{}";
+  }
+}
+
+function formatPreviewPayloadBody(payload: unknown, topic: string, action: string): string {
+  if (isRecord(payload)) {
+    const entries = Object.entries(payload).filter(([key]) => !PREVIEW_INTERNAL_KEYS.has(key));
+    if (entries.length > 0) {
+      return entries.map(([key, val]) => `${key}: ${formatPreviewPayloadValue(val)}`).join("\n");
+    }
+    return topic ? `Topic: ${topic}` : action;
+  }
+  if (payload === undefined || payload === null) {
+    return topic ? `Topic: ${topic}` : action;
+  }
+  try {
+    return JSON.stringify(payload, null, 2) ?? String(payload);
+  } catch {
+    return String(payload);
+  }
 }
 
 function oneLine(text: string): string {
@@ -194,13 +241,12 @@ function parseNativeDelivery(envelope: unknown): DeliveryCard | undefined {
     case "internal": {
       const content = isRecord(data.content) ? data.content : data;
       if (content.kind === "preview_interaction") {
-        const action = asString(content.action);
-        const topic = asString(content.topic_title) || asString(content.topic_id);
-        const payloadJson = content.payload !== undefined ? JSON.stringify(content.payload, null, 2) : "{}";
-        const body = payloadJson === "{}" ? (topic ? `Topic: ${topic}` : action) : payloadJson;
+        const action = asString(content.action).trim() || "interact";
+        const topic = nonEmptyField(content, ["topic_title", "title", "topic_id"]);
+        const body = formatPreviewPayloadBody(content.payload, topic, action);
         return {
           kind: "preview",
-          label: oneLine(joined(["preview", action || "interact", topic])),
+          label: oneLine(joined(["preview", action, topic])),
           time: accepted,
           body: trimBody(body),
         };
@@ -296,20 +342,22 @@ export function classifyRuntimeUserMessage(item: Dtos["ConversationItem"]): Runt
     return { kind: "normal" };
   }
   const text = item.body.parts.flatMap((part) => (part.kind === "text" ? [part.text] : [])).join("");
-  if (text.startsWith("{") && text.includes("\"preview_interaction\"")) {
+  const trimmed = text.trim();
+  const jsonPart = trimmed.startsWith("!nudge ") ? trimmed.slice("!nudge ".length).trim() : trimmed;
+  if (jsonPart.startsWith("{") && jsonPart.includes("\"preview_interaction\"")) {
     try {
-      const parsed = JSON.parse(text);
+      const parsed = JSON.parse(jsonPart);
       if (isRecord(parsed) && parsed.type === "preview_interaction") {
-        const action = asString(parsed.action);
-        const topic = asString(parsed.topic_id);
-        const payloadJson = parsed.payload !== undefined ? JSON.stringify(parsed.payload, null, 2) : "{}";
+        const action = asString(parsed.action).trim() || "interact";
+        const topic = nonEmptyField(parsed, ["topic_title", "title", "topic_id"]);
+        const body = formatPreviewPayloadBody(parsed.payload, topic, action);
         return {
           kind: "delivery",
           card: {
             kind: "preview",
-            label: oneLine(joined(["preview", action || "interact", topic])),
+            label: oneLine(joined(["preview", action, topic])),
             time: "",
-            body: trimBody(payloadJson === "{}" ? (topic ? `Topic: ${topic}` : action) : payloadJson),
+            body: trimBody(body),
           },
         };
       }

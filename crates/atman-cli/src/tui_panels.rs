@@ -96,8 +96,7 @@ pub(crate) fn mutate_settings(
             Ok("Commit co-author setting saved".into())
         }
         SettingsMutation::PromptSuggestion { enabled } => {
-            atman_runtime::config_hub::ConfigHub::global()?
-                .set_prompt_suggestion_enabled(*enabled)?;
+            config.set_prompt_suggestion_enabled(*enabled)?;
             Ok(if *enabled {
                 "Prompt suggestions enabled".into()
             } else {
@@ -723,6 +722,7 @@ mod tests {
         mcp.disabled = true;
         let actions = [
             Mutation::MathRendering { enabled: false },
+            Mutation::PromptSuggestion { enabled: false },
             Mutation::ProjectStorage {
                 scope: atman_runtime::storage::StorageScope::Local,
             },
@@ -767,6 +767,8 @@ mod tests {
         assert_eq!(first.models().resolve_alias("smart"), "model");
         assert!(!first.math_rendering_enabled().unwrap());
         assert!(second.math_rendering_enabled().unwrap());
+        assert!(!first.prompt_suggestion_enabled().unwrap());
+        assert!(second.prompt_suggestion_enabled().unwrap());
         assert_eq!(
             first.try_storage_config(Some(&project)).unwrap().scope,
             Some(atman_runtime::storage::StorageScope::Local)

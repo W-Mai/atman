@@ -4,7 +4,9 @@ import { AtmanClient, ClientError, HttpClient, contract, methods } from "../src/
 import type { Dtos } from "../src/index.ts";
 import {
   createPromptSuggestionController,
+  evaluatePromptSuggestionKey,
   hasCompletedExchange,
+  promptSuggestionsEnabled,
   setPromptSuggestionDisplay,
   setPromptSuggestionHostSync,
   syncPromptSuggestionFromHost,
@@ -198,5 +200,203 @@ describe("prompt suggestion controller and SDK facade", () => {
     await expect(
       badClient.session(sessionId).flow(instanceId).promptSuggestion({ branch: branchId, version: 3 }),
     ).rejects.toBeInstanceOf(ClientError);
+  });
+
+  test("evaluatePromptSuggestionKey gates on execution idle, inactive goal, no open interaction, and settled composer", () => {
+    const turn = "0194f2c1-0000-7000-8000-000000000009";
+    const flow = { session_id: sessionId, instance_id: instanceId };
+    const head = { branch: branchId, version: 2 };
+    const cursor = { journal_id: instanceId, sequence: 4, digest };
+    const items: Dtos["ConversationItem"][] = [
+      { id: { commit: 1, fact: 1, item: 0, message: 0 }, body: { kind: "message", role: "user", turn, parts: [{ kind: "text", text: "hi" }] } },
+      { id: { commit: 2, fact: 1, item: 0, message: 0 }, body: { kind: "message", role: "assistant", turn, parts: [{ kind: "text", text: "hello" }] } },
+    ];
+    const page: Dtos["ConversationPage"] = {
+      flow,
+      head,
+      source: { flow, branch: branchId, cursor },
+      items,
+      trailing_bytes: 0,
+    };
+    const idleExecution: Dtos["FlowExecutionResponse"] = {
+      flow,
+      cursor,
+      revision: 1,
+      loaded: true,
+      paused: false,
+      phase: "idle",
+      allowed_actions: [],
+    };
+    const base = {
+      enabled: true,
+      hasConsole: true,
+      aborted: false,
+      verified: true,
+      active: true,
+      composerSettled: true,
+      address: flow,
+      page,
+      items,
+      draftBusy: false,
+      draftPending: false,
+      draftText: "",
+      hasAttachments: false,
+      hasLiveDraft: false,
+      inboxTotal: 0,
+      hasApprovalAttention: false,
+      execution: idleExecution,
+      requireExecution: true,
+      goal: null,
+      hasOpenInteraction: false,
+    };
+
+    const expectedKey = `${sessionId}/${instanceId}/${branchId}/2/4/${digest}`;
+    expect(evaluatePromptSuggestionKey(base)).toBe(expectedKey);
+    expect(evaluatePromptSuggestionKey({ ...base, composerSettled: false })).toBeUndefined();
+    expect(evaluatePromptSuggestionKey({ ...base, execution: undefined })).toBeUndefined();
+    expect(evaluatePromptSuggestionKey({ ...base, execution: { ...idleExecution, phase: "running" } })).toBeUndefined();
+    expect(evaluatePromptSuggestionKey({
+      ...base,
+      goal: { id: "g1", objective: { text: "ship", truncated: false }, revision: 1, status: "active" },
+    })).toBeUndefined();
+    expect(evaluatePromptSuggestionKey({
+      ...base,
+      goal: { id: "g1", objective: { text: "ship", truncated: false }, revision: 1, status: "paused" },
+    })).toBe(expectedKey);
+    expect(evaluatePromptSuggestionKey({ ...base, hasOpenInteraction: true })).toBeUndefined();
+  });
+
+  test("cold-flow eligibility prevents pre-ready/busy null dead-cache and recovers cleanly when composer and execution settle", async () => {
+    const win = new Window({ url: "http://localhost/" });
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    const prevStorage = globalThis.localStorage;
+    Object.assign(globalThis, { window: win, document: win.document, localStorage: win.localStorage });
+    try {
+      const turn = "0194f2c1-0000-7000-8000-000000000009";
+      const flowAddr = { session_id: sessionId, instance_id: instanceId };
+      const head = { branch: branchId, version: 3 };
+      const cursor = { journal_id: instanceId, sequence: 5, digest };
+      const items: Dtos["ConversationItem"][] = [
+        { id: { commit: 1, fact: 1, item: 0, message: 0 }, body: { kind: "message", role: "user", turn, parts: [{ kind: "text", text: "check status" }] } },
+        { id: { commit: 2, fact: 1, item: 0, message: 0 }, body: { kind: "message", role: "assistant", turn, parts: [{ kind: "text", text: "all green" }] } },
+      ];
+      const page: Dtos["ConversationPage"] = {
+        flow: flowAddr,
+        head,
+        source: { flow: flowAddr, branch: branchId, cursor },
+        items,
+        trailing_bytes: 0,
+      };
+      let composerSettled = false;
+      let execution: Dtos["FlowExecutionResponse"] | undefined = {
+        flow: flowAddr,
+        cursor,
+        revision: 1,
+        loaded: false,
+        paused: false,
+        phase: "running",
+        allowed_actions: [],
+      };
+      let goal: Dtos["OverviewGoal"] | null = {
+        id: "g1",
+        objective: { text: "keep going", truncated: false },
+        revision: 1,
+        status: "active",
+      };
+      let openInteraction = true;
+      let calls = 0;
+
+      let hostEnabled = true;
+      const unsubEnabled = promptSuggestionsEnabled.subscribe((value) => { hostEnabled = value; });
+      try {
+        const controller = createPromptSuggestionController(() => {}, 0);
+        const sync = () => {
+          const key = evaluatePromptSuggestionKey({
+            enabled: true,
+            hasConsole: true,
+            aborted: false,
+            verified: true,
+            active: true,
+            composerSettled,
+            address: flowAddr,
+            page,
+            items,
+            draftBusy: false,
+            draftPending: false,
+            draftText: "",
+            hasAttachments: false,
+            hasLiveDraft: false,
+            inboxTotal: 0,
+            hasApprovalAttention: false,
+            execution,
+            requireExecution: true,
+            goal,
+            hasOpenInteraction: openInteraction,
+          });
+          controller.sync(key, async () => {
+            calls += 1;
+            return calls === 1 && !hostEnabled ? null : "run the integration tests";
+          });
+          return key;
+        };
+
+        // Pre-ready composer + busy execution + active goal + open interaction -> zero RPC calls, no poisoned null cache.
+        expect(sync()).toBeUndefined();
+        await Promise.resolve();
+        expect(calls).toBe(0);
+
+        // Composer settles with host toggle off -> syncs store false, still zero RPC calls.
+        composerSettled = true;
+        syncPromptSuggestionFromHost(false);
+        expect(hostEnabled).toBe(false);
+        execution = { ...execution, phase: "idle", loaded: true };
+        goal = { ...goal, status: "paused" };
+        openInteraction = false;
+        const eligibleKey = sync();
+        expect(eligibleKey).toBeDefined();
+        await Promise.resolve();
+        expect(calls).toBe(0);
+        expect(controller.visible(eligibleKey)).toBeUndefined();
+
+        // Re-enabling host toggle triggers a clean fetch and renders the suggestion.
+        syncPromptSuggestionFromHost(true);
+        expect(hostEnabled).toBe(true);
+        sync();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(calls).toBe(1);
+        expect(controller.visible(eligibleKey)).toBe("run the integration tests");
+
+        // If an empty/null result was cached while disabled on host, re-enabling clears the empty cache so a fresh fetch runs.
+        const secondController = createPromptSuggestionController(() => {}, 0);
+        let secondCalls = 0;
+        secondController.sync("cold-head", async () => {
+          secondCalls += 1;
+          return secondCalls === 1 ? null : "fresh after re-enable";
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(secondCalls).toBe(1);
+        expect(secondController.visible("cold-head")).toBeUndefined();
+        syncPromptSuggestionFromHost(false);
+        syncPromptSuggestionFromHost(true);
+        secondController.sync("cold-head", async () => {
+          secondCalls += 1;
+          return "fresh after re-enable";
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(secondCalls).toBe(2);
+        expect(secondController.visible("cold-head")).toBe("fresh after re-enable");
+
+        controller.dispose();
+        secondController.dispose();
+      } finally {
+        unsubEnabled();
+      }
+    } finally {
+      Object.assign(globalThis, { window: prevWindow, document: prevDocument, localStorage: prevStorage });
+    }
   });
 });

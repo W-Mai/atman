@@ -12,6 +12,7 @@ pub(crate) struct PreferenceRead {
     preference: Preference,
     source: SettingsSource,
     project: Option<String>,
+    remote_prompt_suggestion: Option<bool>,
     worker: Option<JoinHandle<Choice>>,
     cancellation: CancellationToken,
 }
@@ -30,11 +31,13 @@ impl PreferenceRead {
         preference: Preference,
         source: SettingsSource,
         project: Option<String>,
+        remote_prompt_suggestion: Option<bool>,
     ) -> Result<Self, String> {
         let mut read = Self {
             preference,
             source,
             project,
+            remote_prompt_suggestion,
             worker: None,
             cancellation: CancellationToken::new(),
         };
@@ -54,10 +57,11 @@ impl PreferenceRead {
         self.cancellation = CancellationToken::new();
         let runtime = tokio::runtime::Handle::try_current().map_err(|error| error.to_string())?;
         let mut source = self.source.clone();
-        if !matches!(
-            self.preference,
-            Preference::GitCoAuthor | Preference::PromptSuggestion
-        ) && (refresh || source.failure().is_some())
+        let remote_prompt_suggestion = self.remote_prompt_suggestion;
+        if !(self.preference == Preference::GitCoAuthor
+            || (self.preference == Preference::PromptSuggestion
+                && remote_prompt_suggestion.is_some()))
+            && (refresh || source.failure().is_some())
         {
             source.invalidate();
         }
@@ -65,10 +69,12 @@ impl PreferenceRead {
         let preference = self.preference;
         let cancelled = self.cancellation.clone();
         self.worker = Some(runtime.spawn(async move {
-            if matches!(
-                preference,
-                Preference::GitCoAuthor | Preference::PromptSuggestion
-            ) {
+            if preference == Preference::PromptSuggestion
+                && let Some(enabled) = remote_prompt_suggestion
+            {
+                return Ok(Preference::prompt_suggestion_selection(enabled));
+            }
+            if preference == Preference::GitCoAuthor {
                 return super::projection::blocking(&cancelled, move || {
                     let config = atman_runtime::config_hub::ConfigHub::global()
                         .map_err(|error| error.to_string())?;
@@ -84,7 +90,12 @@ impl PreferenceRead {
             };
             let config = match settled.and_then(|()| source.config()) {
                 Ok(config) => config,
-                Err(_) if preference == Preference::MathRendering => {
+                Err(_)
+                    if matches!(
+                        preference,
+                        Preference::MathRendering | Preference::PromptSuggestion
+                    ) =>
+                {
                     atman_runtime::config_hub::ConfigHub::global()
                         .map_err(|error| error.to_string())?
                 }

@@ -8,24 +8,35 @@
   import { readDiagramPalette } from "./diagram-renderer.ts";
   import {
     decodePreviewImageBlob,
+    defaultPreviewFieldValue,
+    discreteIntegerScale,
+    formatNumberDisplay,
+    getPreviewInteractiveState,
     mountHtmlPreviewStage,
     parseBlockControls,
     parseBlockWidgets,
+    setPreviewInteractiveState,
+    smartNumberStep,
     splitUnifiedDiff,
     type HtmlPreviewStageHandle,
     type PreviewControlField,
     type PreviewControlSpec,
+    type PreviewControlStatus,
   } from "./preview-blocks.ts";
   import { observeTheme } from "./theme.ts";
+
+  const QUICK_SUBMIT_DEBOUNCE_MS = 450;
 
   let {
     block,
     title = "preview",
+    stateKey,
     interactionToken,
     oninteract,
   }: {
     block: Dtos["PreviewBlockDto"];
     title?: string;
+    stateKey?: string | undefined;
     interactionToken?: string | undefined;
     oninteract?: ((
       action: string,
@@ -79,50 +90,114 @@
   );
   const formControls = $derived(controls.filter((ctrl) => ctrl.fields.length > 0));
 
+  const resolvedStateKey = $derived(stateKey ?? block.id);
+  let mounted = true;
+  let loadedStateKey: string | undefined;
   let selectedFormIdx = $state(0);
   const activeFormControl = $derived(formControls[Math.min(selectedFormIdx, Math.max(0, formControls.length - 1))]);
   let fieldValues = $state<Record<string, JsonValue>>({});
   let numberDrafts = $state<Record<string, string>>({});
-  let inFlightCount = $state(0);
-  let sendingAction = $state<string>();
-  let interactionNotice = $state<{ tone: "ok" | "error"; text: string }>();
+  let numberBadInput = $state<Record<string, boolean>>({});
+  let controlStatuses = $state<Record<string, PreviewControlStatus>>({});
+  let lastSubmittedAt: Record<string, number> = {};
+  let latestHtmlStatusKey = $state<string>();
 
   function fieldKey(action: string, fieldName: string): string {
     return `${block.id}:${action}:${fieldName}`;
   }
 
-  function defaultFieldValue(field: PreviewControlField): JsonValue | undefined {
-    if (field.defaultValue !== undefined) return field.defaultValue;
-    switch (field.kind) {
-      case "confirm":
-        return false;
-      case "single_select":
-        return field.required ? (field.options[0] ?? "") : "";
-      case "multi_select":
-        return [];
-      case "number": {
-        if (!field.required) return undefined;
-        let fallback = field.min ?? 0;
-        if (field.min !== undefined && fallback < field.min) fallback = field.min;
-        if (field.max !== undefined && fallback > field.max) fallback = field.max;
-        return fallback;
-      }
-      case "text":
-        return "";
+  function statusNotice(status: PreviewControlStatus | undefined, label?: string): { tone: "ok" | "error"; text: string } | undefined {
+    if (!status || status.state === "sending") return undefined;
+    if (status.state === "sent") {
+      const suffix = status.delivery === "at_boundary" ? "nudged" : "queued";
+      return { tone: "ok", text: label ? `✓ ${label} ${suffix}` : `✓ ${suffix}` };
+    }
+    return { tone: "error", text: status.text };
+  }
+
+  const mermaidNotice = $derived(statusNotice(controlStatuses["node_click"], "node_click"));
+  const htmlNotice = $derived(
+    latestHtmlStatusKey ? statusNotice(controlStatuses[latestHtmlStatusKey], latestHtmlStatusKey) : undefined,
+  );
+
+  function persistInteractiveState(key = resolvedStateKey): void {
+    const persistedNumbers: Record<string, string> = {};
+    for (const [fieldKey, draft] of Object.entries(numberDrafts)) {
+      persistedNumbers[fieldKey] = numberBadInput[fieldKey] ? "" : draft;
+    }
+    setPreviewInteractiveState(key, {
+      selectedFormIdx,
+      fieldValues: { ...fieldValues },
+      numberDrafts: persistedNumbers,
+      controlStatuses: { ...controlStatuses },
+      lastSubmittedAt: { ...lastSubmittedAt },
+    });
+  }
+
+  function clearControlError(action: string): void {
+    if (controlStatuses[action]?.state === "error") {
+      const next = { ...controlStatuses };
+      delete next[action];
+      controlStatuses = next;
     }
   }
 
+  function setFieldValue(key: string, value: JsonValue, action: string): void {
+    fieldValues[key] = value;
+    clearControlError(action);
+    persistInteractiveState();
+  }
+
+  function setNumberValue(key: string, value: number, action: string): void {
+    delete numberBadInput[key];
+    fieldValues[key] = value;
+    numberDrafts[key] = String(value);
+    clearControlError(action);
+    persistInteractiveState();
+  }
+
+  function clearNumberValue(key: string, action: string): void {
+    delete numberBadInput[key];
+    delete fieldValues[key];
+    numberDrafts[key] = "";
+    clearControlError(action);
+    persistInteractiveState();
+  }
+
+  function stepDiscreteNumber(
+    key: string,
+    lo: number,
+    hi: number,
+    delta: number,
+    action: string,
+  ): void {
+    const existing = fieldValues[key];
+    const base = typeof existing === "number" && Number.isFinite(existing) ? Math.round(existing) : undefined;
+    const next = base === undefined ? (delta > 0 ? lo : hi) : Math.max(lo, Math.min(hi, base + delta));
+    setNumberValue(key, next, action);
+  }
+
   $effect(() => {
+    const keyForState = resolvedStateKey;
+    const switching = loadedStateKey !== keyForState;
+    const cached = switching ? getPreviewInteractiveState(keyForState) : undefined;
+    const prevFields = switching ? (cached?.fieldValues ?? {}) : untrack(() => fieldValues);
+    const prevNumbers = switching ? (cached?.numberDrafts ?? {}) : untrack(() => numberDrafts);
     const seeded: Record<string, JsonValue> = {};
     const seededNumbers: Record<string, string> = {};
     for (const ctrl of controls) {
       for (const field of ctrl.fields) {
         const key = fieldKey(ctrl.action, field.name);
-        const existing = untrack(() => fieldValues[key]);
-        const value = existing !== undefined ? existing : defaultFieldValue(field);
+        const existing = prevFields[key];
+        const hasPriorNumberDraft = field.kind === "number" && prevNumbers[key] !== undefined;
+        const value = existing !== undefined
+          ? existing
+          : hasPriorNumberDraft
+            ? undefined
+            : defaultPreviewFieldValue(field);
         if (value !== undefined) seeded[key] = value;
         if (field.kind === "number") {
-          const existingDraft = untrack(() => numberDrafts[key]);
+          const existingDraft = prevNumbers[key];
           seededNumbers[key] = existingDraft !== undefined
             ? existingDraft
             : typeof value === "number"
@@ -131,73 +206,117 @@
         }
       }
     }
+    if (switching) {
+      loadedStateKey = keyForState;
+      selectedFormIdx = cached?.selectedFormIdx ?? 0;
+      controlStatuses = cached ? { ...cached.controlStatuses } : {};
+      lastSubmittedAt = cached ? { ...cached.lastSubmittedAt } : {};
+      numberBadInput = {};
+      latestHtmlStatusKey = undefined;
+    }
     fieldValues = seeded;
     numberDrafts = seededNumbers;
+    if (controls.length > 0) {
+      setPreviewInteractiveState(keyForState, {
+        selectedFormIdx: untrack(() => selectedFormIdx),
+        fieldValues: { ...seeded },
+        numberDrafts: { ...seededNumbers },
+        controlStatuses: { ...untrack(() => controlStatuses) },
+        lastSubmittedAt: { ...lastSubmittedAt },
+      });
+    }
   });
+
+  function updateStatusForKey(cardKey: string, action: string, status: PreviewControlStatus): void {
+    const cached = getPreviewInteractiveState(cardKey);
+    if (cached) {
+      setPreviewInteractiveState(cardKey, {
+        ...cached,
+        controlStatuses: { ...cached.controlStatuses, [action]: status },
+      });
+    }
+    if (mounted && resolvedStateKey === cardKey) {
+      controlStatuses = { ...controlStatuses, [action]: status };
+      persistInteractiveState(cardKey);
+    }
+  }
 
   async function dispatchInteraction(
     action: string,
     actionPayload: Readonly<Record<string, JsonValue>>,
+    fromHtml = false,
   ): Promise<Dtos["FlowPreviewInteractResponse"]> {
     if (!oninteract || !interactionToken) {
       throw new Error("Interactive controls are only active inline inside a live session conversation.");
     }
-    inFlightCount += 1;
-    sendingAction = action;
-    interactionNotice = undefined;
+    const cardKey = resolvedStateKey;
+    if (fromHtml) latestHtmlStatusKey = action;
+    updateStatusForKey(cardKey, action, { state: "sending" });
     try {
       const receipt = await oninteract(action, actionPayload);
-      interactionNotice = {
-        tone: "ok",
-        text: receipt.delivery === "at_boundary" ? `✓ ${action} nudged` : `✓ ${action} queued`,
-      };
+      updateStatusForKey(cardKey, action, {
+        state: "sent",
+        delivery: receipt.delivery === "at_boundary" ? "at_boundary" : "next_turn",
+      });
       return receipt;
     } catch (err) {
       const msg = err instanceof Error && err.message ? err.message : "Could not send preview interaction.";
-      interactionNotice = { tone: "error", text: msg };
+      updateStatusForKey(cardKey, action, { state: "error", text: msg });
       throw err;
-    } finally {
-      inFlightCount = Math.max(0, inFlightCount - 1);
-      if (inFlightCount === 0) sendingAction = undefined;
     }
   }
 
   function submitDeclaredControl(ctrl: PreviewControlSpec): void {
-    if (inFlightCount > 0) return;
+    if (controlStatuses[ctrl.action]?.state === "sending") return;
+    if (ctrl.fields.length === 0) {
+      const now = Date.now();
+      const prev = lastSubmittedAt[ctrl.action] ?? 0;
+      if (now - prev < QUICK_SUBMIT_DEBOUNCE_MS) return;
+      lastSubmittedAt[ctrl.action] = now;
+      persistInteractiveState();
+    }
+    const setError = (text: string) => {
+      controlStatuses = { ...controlStatuses, [ctrl.action]: { state: "error", text } };
+      persistInteractiveState();
+    };
     const out: Record<string, JsonValue> = {};
     for (const field of ctrl.fields) {
       const key = fieldKey(ctrl.action, field.name);
       const labelText = field.label ?? field.name;
       if (field.kind === "number") {
+        if (numberBadInput[key]) {
+          setError(`${labelText} must be a valid number.`);
+          return;
+        }
         const raw = (numberDrafts[key] ?? "").trim();
         if (raw === "") {
           if (!field.required) continue;
-          interactionNotice = { tone: "error", text: `${labelText} is required.` };
+          setError(`${labelText} is required.`);
           return;
         }
         const num = Number(raw);
         if (!Number.isFinite(num)) {
-          interactionNotice = { tone: "error", text: `${labelText} must be a valid number.` };
+          setError(`${labelText} must be a valid number.`);
           return;
         }
         if (field.min !== undefined && num < field.min) {
-          interactionNotice = { tone: "error", text: `${labelText} must be >= ${field.min}.` };
+          setError(`${labelText} must be >= ${field.min}.`);
           return;
         }
         if (field.max !== undefined && num > field.max) {
-          interactionNotice = { tone: "error", text: `${labelText} must be <= ${field.max}.` };
+          setError(`${labelText} must be <= ${field.max}.`);
           return;
         }
-        out[field.name] = num;
+        out[field.name] = discreteIntegerScale(field.min, field.max) ? Math.round(num) : num;
       } else if (field.kind === "multi_select") {
         const current = fieldValues[key];
         const list = Array.isArray(current) ? current.filter((v): v is string => typeof v === "string") : [];
         if (field.min !== undefined && list.length < field.min) {
-          interactionNotice = { tone: "error", text: `${labelText} requires at least ${field.min} selection(s).` };
+          setError(`${labelText} requires at least ${field.min} selection(s).`);
           return;
         }
         if (field.max !== undefined && list.length > field.max) {
-          interactionNotice = { tone: "error", text: `${labelText} allows at most ${field.max} selection(s).` };
+          setError(`${labelText} allows at most ${field.max} selection(s).`);
           return;
         }
         if (!field.required && list.length === 0) continue;
@@ -206,7 +325,7 @@
         const val = typeof fieldValues[key] === "string" ? (fieldValues[key] as string) : "";
         if (!val) {
           if (!field.required) continue;
-          interactionNotice = { tone: "error", text: `${labelText} is required.` };
+          setError(`${labelText} is required.`);
           return;
         }
         out[field.name] = val;
@@ -226,19 +345,22 @@
     const current = fieldValues[key];
     const list = Array.isArray(current) ? current.filter((v): v is string => typeof v === "string") : [];
     if (list.includes(opt)) {
-      fieldValues[key] = list.filter((item) => item !== opt);
+      setFieldValue(key, list.filter((item) => item !== opt), action);
       return;
     }
     if (field.max !== undefined && list.length >= field.max) {
-      interactionNotice = { tone: "error", text: `${field.label ?? field.name} allows at most ${field.max} selection(s).` };
+      controlStatuses = {
+        ...controlStatuses,
+        [action]: { state: "error", text: `${field.label ?? field.name} allows at most ${field.max} selection(s).` },
+      };
+      persistInteractiveState();
       return;
     }
-    interactionNotice = undefined;
-    fieldValues[key] = [...list, opt];
+    setFieldValue(key, [...list, opt], action);
   }
 
   function handleMermaidNodeClick(node: { nodeId: string; label: string }): void {
-    if (!mermaidNodeClick || inFlightCount > 0) return;
+    if (!mermaidNodeClick || controlStatuses["node_click"]?.state === "sending") return;
     void dispatchInteraction("node_click", { node_id: node.nodeId, label: node.label }).catch(() => {});
   }
 
@@ -277,7 +399,7 @@
       palette: readDiagramPalette(initialDark),
       title: untrack(() => title),
       onHeight(h) { htmlMeasuredHeight = h; },
-      onInteract: (action, data) => dispatchInteraction(action, data),
+      onInteract: (action, data) => dispatchInteraction(action, data, true),
     });
     htmlInlineStage = handle;
     return () => {
@@ -301,7 +423,7 @@
       dark: initialDark,
       palette: readDiagramPalette(initialDark),
       title: untrack(() => title),
-      onInteract: (action, data) => dispatchInteraction(action, data),
+      onInteract: (action, data) => dispatchInteraction(action, data, true),
     });
     htmlModalStage = handle;
     return () => {
@@ -317,6 +439,8 @@
   });
 
   onDestroy(() => {
+    mounted = false;
+    if (controls.length > 0) persistInteractiveState();
     if (copyTimer) clearTimeout(copyTimer);
   });
 
@@ -339,7 +463,7 @@
           <div class="widget-section">
             {#if widget.title}<div class="widget-title">{widget.title}</div>{/if}
             <div class="widget-kpi-grid">
-              {#each widget.items as item (item.label)}
+              {#each widget.items as item, itemIdx (itemIdx)}
                 <div class="widget-kpi" data-tone={item.tone}>
                   <span class="kpi-label">{item.label}</span>
                   <strong class="kpi-value">{item.value}</strong>
@@ -363,7 +487,7 @@
           <div class="widget-section">
             {#if widget.title}<div class="widget-title">{widget.title}</div>{/if}
             <ul class="widget-checklist">
-              {#each widget.items as item (item.label)}
+              {#each widget.items as item, itemIdx (itemIdx)}
                 <li data-status={item.status}>
                   <span class="check-glyph" aria-hidden="true">{item.status === "done" ? "✓" : item.status === "running" ? "◐" : item.status === "warn" ? "!" : item.status === "error" ? "✗" : "○"}</span>
                   <span class="check-label">{item.label}</span>
@@ -397,7 +521,7 @@
         {dark}
         close={() => { openDiagram = false; }}
         onnodeclick={mermaidNodeClick ? handleMermaidNodeClick : undefined}
-        notice={interactionNotice}
+        notice={mermaidNotice}
       />
     {/if}
   {:else if block.kind === "diff"}
@@ -517,8 +641,8 @@
         <header>
           <strong>▣　{title}</strong>
           <span class="html-dialog-actions">
-            {#if interactionNotice}
-              <span class="controls-receipt" data-tone={interactionNotice.tone} role="status">{interactionNotice.text}</span>
+            {#if htmlNotice}
+              <span class="controls-receipt" data-tone={htmlNotice.tone} role="status">{htmlNotice.text}</span>
             {/if}
             <button type="button" aria-label="Close HTML preview" onclick={() => htmlDialog?.close()}>×</button>
           </span>
@@ -536,20 +660,32 @@
         <div class="controls-quick-actions">
           {#if mermaidNodeClick}
             <span class="controls-hint">◇ Click a diagram node to send it to the Flow</span>
+            {#if mermaidNotice}
+              <span class="control-inline-status" data-tone={mermaidNotice.tone} role="status">{mermaidNotice.text}</span>
+            {/if}
           {/if}
           {#each quickControls as ctrl (ctrl.action)}
-            <button
-              type="button"
-              class="control-submit"
-              disabled={inFlightCount > 0}
-              onclick={() => submitDeclaredControl(ctrl)}
-            >
-              ▸ {sendingAction === ctrl.action && inFlightCount > 0 ? "Sending…" : ctrl.label}
-            </button>
+            {@const ctrlStatus = controlStatuses[ctrl.action]}
+            {@const ctrlNotice = statusNotice(ctrlStatus)}
+            <span class="control-action-item">
+              <button
+                type="button"
+                class="control-submit"
+                disabled={ctrlStatus?.state === "sending"}
+                onclick={() => submitDeclaredControl(ctrl)}
+              >
+                ▸ {ctrlStatus?.state === "sending" ? "Sending…" : ctrl.label}
+              </button>
+              {#if ctrlNotice}
+                <span class="control-inline-status" data-tone={ctrlNotice.tone} role="status">{ctrlNotice.text}</span>
+              {/if}
+            </span>
           {/each}
         </div>
       {/if}
       {#if activeFormControl}
+        {@const formStatus = controlStatuses[activeFormControl.action]}
+        {@const formNotice = statusNotice(formStatus)}
         <div class="controls-form-section">
           {#if formControls.length > 1}
             <div class="controls-tabs" role="tablist" aria-label="Preview forms">
@@ -558,7 +694,7 @@
                   type="button"
                   role="tab"
                   aria-selected={selectedFormIdx === idx}
-                  onclick={() => { selectedFormIdx = idx; interactionNotice = undefined; }}
+                  onclick={() => { selectedFormIdx = idx; persistInteractiveState(); }}
                 >
                   {ctrl.label}
                 </button>
@@ -567,6 +703,7 @@
           {/if}
           <form
             class="controls-form"
+            novalidate
             onsubmit={(e) => {
               e.preventDefault();
               submitDeclaredControl(activeFormControl);
@@ -581,26 +718,48 @@
                     <input
                       type="checkbox"
                       checked={fieldValues[key] === true}
-                      onchange={(e) => { fieldValues[key] = e.currentTarget.checked; }}
+                      onchange={(e) => { setFieldValue(key, e.currentTarget.checked, activeFormControl.action); }}
                     />
                     <span>{labelText}</span>
                   </label>
                 {:else if field.kind === "single_select"}
-                  <label class="control-label">
-                    <span>{labelText}</span>
-                    <select
-                      required={field.required}
-                      value={typeof fieldValues[key] === "string" ? (fieldValues[key] as string) : (field.required ? (field.options[0] ?? "") : "")}
-                      onchange={(e) => { fieldValues[key] = e.currentTarget.value; }}
-                    >
-                      {#if !field.required}
-                        <option value="">(optional)</option>
-                      {/if}
-                      {#each field.options as opt (opt)}
-                        <option value={opt}>{opt}</option>
-                      {/each}
-                    </select>
-                  </label>
+                  {@const selectedVal = typeof fieldValues[key] === "string" ? (fieldValues[key] as string) : (field.required ? (field.options[0] ?? "") : "")}
+                  {#if field.options.length <= 6}
+                    <div class="control-single" role="radiogroup" aria-label={labelText}>
+                      <span class="control-caption">{labelText}</span>
+                      <div class="control-chips">
+                        {#each field.options as opt (opt)}
+                          <button
+                            type="button"
+                            role="radio"
+                            aria-checked={selectedVal === opt}
+                            onclick={() => {
+                              const next = !field.required && selectedVal === opt ? "" : opt;
+                              setFieldValue(key, next, activeFormControl.action);
+                            }}
+                          >
+                            {opt}
+                          </button>
+                        {/each}
+                      </div>
+                    </div>
+                  {:else}
+                    <label class="control-label">
+                      <span>{labelText}</span>
+                      <select
+                        required={field.required}
+                        value={selectedVal}
+                        onchange={(e) => { setFieldValue(key, e.currentTarget.value, activeFormControl.action); }}
+                      >
+                        {#if !field.required}
+                          <option value="">(optional)</option>
+                        {/if}
+                        {#each field.options as opt (opt)}
+                          <option value={opt}>{opt}</option>
+                        {/each}
+                      </select>
+                    </label>
+                  {/if}
                 {:else if field.kind === "multi_select"}
                   {@const selectedList = Array.isArray(fieldValues[key]) ? (fieldValues[key] as JsonValue[]) : []}
                   {@const rangeHint = field.min !== undefined && field.max !== undefined
@@ -625,43 +784,111 @@
                     </div>
                   </div>
                 {:else if field.kind === "number"}
-                  <label class="control-label">
-                    <span>{labelText}</span>
-                    <span class="control-number-group">
-                      {#if field.min !== undefined && field.max !== undefined}
+                  {@const discrete = discreteIntegerScale(field.min, field.max)}
+                  {@const step = smartNumberStep(field.min, field.max)}
+                  {@const currentNum = typeof fieldValues[key] === "number" && Number.isFinite(fieldValues[key] as number) ? (fieldValues[key] as number) : undefined}
+                  {#if discrete}
+                    {@const hi = discrete.lo + discrete.count - 1}
+                    <div class="control-discrete-number" role="group" aria-label={labelText}>
+                      <span class="control-caption">{labelText}</span>
+                      <span class="control-pips-row">
+                        <button
+                          type="button"
+                          class="control-step-btn"
+                          aria-label={`Decrease ${labelText}`}
+                          onclick={() => stepDiscreteNumber(key, discrete.lo, hi, -1, activeFormControl.action)}
+                        >−</button>
+                        <span class="control-pips">
+                          {#each Array.from({ length: discrete.count }, (_, idx) => discrete.lo + idx) as pip (pip)}
+                            <button
+                              type="button"
+                              class="control-pip"
+                              data-filled={currentNum !== undefined && currentNum >= pip ? "true" : undefined}
+                              aria-pressed={currentNum === pip}
+                              onclick={() => setNumberValue(key, pip, activeFormControl.action)}
+                            >
+                              {pip}
+                            </button>
+                          {/each}
+                        </span>
+                        <button
+                          type="button"
+                          class="control-step-btn"
+                          aria-label={`Increase ${labelText}`}
+                          onclick={() => stepDiscreteNumber(key, discrete.lo, hi, 1, activeFormControl.action)}
+                        >+</button>
+                        <span class="control-number-readout">
+                          {currentNum !== undefined
+                            ? (discrete.lo === 0 || discrete.lo === 1 ? `${formatNumberDisplay(currentNum)} / ${hi}` : formatNumberDisplay(currentNum))
+                            : "—"}
+                        </span>
+                        {#if !field.required && currentNum !== undefined}
+                          <button
+                            type="button"
+                            class="control-clear-btn"
+                            aria-label={`Clear ${labelText}`}
+                            title="Clear"
+                            onclick={() => clearNumberValue(key, activeFormControl.action)}
+                          >×</button>
+                        {/if}
+                      </span>
+                    </div>
+                  {:else}
+                    <label class="control-label">
+                      <span>{labelText}</span>
+                      <span class="control-number-group">
+                        {#if field.min !== undefined && field.max !== undefined}
+                          <input
+                            type="range"
+                            min={field.min}
+                            max={field.max}
+                            step={step}
+                            data-unset={currentNum === undefined ? "true" : undefined}
+                            value={currentNum ?? field.min}
+                            oninput={(e) => {
+                              const n = Number(e.currentTarget.value);
+                              if (Number.isFinite(n)) setNumberValue(key, n, activeFormControl.action);
+                            }}
+                            onchange={(e) => {
+                              const n = Number(e.currentTarget.value);
+                              if (Number.isFinite(n)) setNumberValue(key, n, activeFormControl.action);
+                            }}
+                          />
+                        {/if}
                         <input
-                          type="range"
+                          type="number"
                           min={field.min}
                           max={field.max}
-                          step="any"
-                          value={typeof fieldValues[key] === "number" ? (fieldValues[key] as number) : field.min}
+                          step={field.min !== undefined && field.max !== undefined ? step : "any"}
+                          required={field.required}
+                          aria-invalid={numberBadInput[key] ? "true" : undefined}
+                          placeholder={field.required ? undefined : "optional"}
+                          value={numberDrafts[key] ?? ""}
                           oninput={(e) => {
-                            const n = Number(e.currentTarget.value);
-                            fieldValues[key] = n;
-                            numberDrafts[key] = String(n);
+                            const badInput = Boolean(e.currentTarget.validity?.badInput);
+                            clearControlError(activeFormControl.action);
+                            if (badInput) {
+                              numberBadInput[key] = true;
+                              delete fieldValues[key];
+                              persistInteractiveState();
+                              return;
+                            }
+                            delete numberBadInput[key];
+                            const raw = e.currentTarget.value;
+                            numberDrafts[key] = raw;
+                            if (raw.trim() === "") {
+                              delete fieldValues[key];
+                            } else {
+                              const n = Number(raw);
+                              if (Number.isFinite(n)) fieldValues[key] = n;
+                              else delete fieldValues[key];
+                            }
+                            persistInteractiveState();
                           }}
                         />
-                      {/if}
-                      <input
-                        type="number"
-                        min={field.min}
-                        max={field.max}
-                        step="any"
-                        required={field.required}
-                        value={numberDrafts[key] ?? ""}
-                        oninput={(e) => {
-                          const raw = e.currentTarget.value;
-                          numberDrafts[key] = raw;
-                          if (raw.trim() === "") {
-                            delete fieldValues[key];
-                          } else {
-                            const n = Number(raw);
-                            if (Number.isFinite(n)) fieldValues[key] = n;
-                          }
-                        }}
-                      />
-                    </span>
-                  </label>
+                      </span>
+                    </label>
+                  {/if}
                 {:else if field.multiline}
                   <label class="control-label">
                     <span>{labelText}</span>
@@ -670,7 +897,7 @@
                       required={field.required}
                       placeholder={field.placeholder}
                       value={typeof fieldValues[key] === "string" ? (fieldValues[key] as string) : ""}
-                      oninput={(e) => { fieldValues[key] = e.currentTarget.value; }}
+                      oninput={(e) => { setFieldValue(key, e.currentTarget.value, activeFormControl.action); }}
                     ></textarea>
                   </label>
                 {:else}
@@ -681,22 +908,22 @@
                       required={field.required}
                       placeholder={field.placeholder}
                       value={typeof fieldValues[key] === "string" ? (fieldValues[key] as string) : ""}
-                      oninput={(e) => { fieldValues[key] = e.currentTarget.value; }}
+                      oninput={(e) => { setFieldValue(key, e.currentTarget.value, activeFormControl.action); }}
                     />
                   </label>
                 {/if}
               </div>
             {/each}
-            <button type="submit" class="control-submit" disabled={inFlightCount > 0}>
-              ▸ {sendingAction === activeFormControl.action && inFlightCount > 0 ? "Sending…" : activeFormControl.label}
-            </button>
+            <span class="control-action-item">
+              <button type="submit" class="control-submit" disabled={formStatus?.state === "sending"}>
+                ▸ {formStatus?.state === "sending" ? "Sending…" : activeFormControl.label}
+              </button>
+              {#if formNotice}
+                <span class="control-inline-status" data-tone={formNotice.tone} role="status">{formNotice.text}</span>
+              {/if}
+            </span>
           </form>
         </div>
-      {/if}
-      {#if interactionNotice}
-        <span class="controls-receipt" data-tone={interactionNotice.tone} role="status">
-          {interactionNotice.text}
-        </span>
       {/if}
     </div>
   {:else if controls.length > 0}
@@ -750,19 +977,30 @@
   .preview-error { margin: 0; padding: .6lh 1.2ch; color: var(--danger); font-size: var(--fs-xs); }
 
   .preview-controls-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5lh 1.2ch; padding: .45lh 1.2ch; border-top: 1px solid var(--line); background: var(--band); font-size: var(--fs-xs); }
+  .preview-controls-bar:first-child, .preview-widgets + .preview-controls-bar { border-top: 0; }
   .controls-hint { color: var(--muted); }
   .controls-form-section { display: flex; flex-wrap: wrap; align-items: center; gap: .45lh 1ch; flex: 1 1 20rem; min-width: 0; }
-  .controls-quick-actions, .controls-tabs, .control-chips { display: flex; flex-wrap: wrap; align-items: center; gap: .4ch .6ch; }
-  .controls-tabs button, .control-chips button { padding: .14lh .8ch; border: 1px solid var(--line); border-radius: 0; background: var(--surface); color: var(--muted); font: inherit; cursor: pointer; }
-  .controls-tabs button[aria-selected="true"], .control-chips button[aria-pressed="true"], .controls-tabs button:is(:hover, :focus-visible), .control-chips button:is(:hover, :focus-visible) { border-color: var(--accent); color: var(--accent); background: var(--work-hover); }
+  .controls-quick-actions, .controls-tabs, .control-chips, .control-pips-row, .control-pips { display: flex; flex-wrap: wrap; align-items: center; gap: .4ch .6ch; }
+  .control-pips { gap: .25ch; }
+  .control-action-item { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .5ch; }
+  .control-inline-status { color: var(--success); font-size: var(--fs-xs); }
+  .control-inline-status[data-tone="error"] { color: var(--danger); }
+  .controls-tabs button, .control-chips button, .control-step-btn, .control-clear-btn, .control-pip { padding: .14lh .8ch; border: 1px solid var(--line); border-radius: 0; background: var(--surface); color: var(--muted); font: inherit; cursor: pointer; }
+  .control-pip { min-inline-size: 2.6ch; padding: .14lh .55ch; text-align: center; font-variant-numeric: tabular-nums; }
+  .control-pip[data-filled="true"] { border-color: var(--accent); color: var(--accent); background: var(--tab-on); }
+  .control-pip[aria-pressed="true"] { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 700; }
+  .control-step-btn, .control-clear-btn { min-inline-size: 2.6ch; padding: .14lh .55ch; text-align: center; }
+  .control-number-readout { color: var(--heading); font-weight: 600; font-variant-numeric: tabular-nums; padding-inline: .25ch; }
+  .controls-tabs button[aria-selected="true"], .control-chips button[aria-pressed="true"], .control-chips button[aria-checked="true"], .controls-tabs button:is(:hover, :focus-visible), .control-chips button:is(:hover, :focus-visible), .control-step-btn:is(:hover, :focus-visible), .control-clear-btn:is(:hover, :focus-visible), .control-pip:not([aria-pressed="true"]):is(:hover, :focus-visible) { border-color: var(--accent); color: var(--accent); background: var(--work-hover); }
   .controls-form { display: flex; flex-wrap: wrap; align-items: center; gap: .45lh 1.2ch; flex: 1; min-width: 0; }
   .control-field { display: inline-flex; align-items: center; min-width: 0; }
-  .control-label, .control-check, .control-multi { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .35ch .6ch; color: var(--fg); }
+  .control-label, .control-check, .control-multi, .control-single, .control-discrete-number { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .35ch .6ch; color: var(--fg); }
   .control-label > span:first-child, .control-caption { color: var(--muted); }
   .control-label select, .control-label input[type="text"], .control-label input[type="number"], .control-label textarea { padding: .15lh .6ch; border: 1px solid var(--line); border-radius: 0; background: var(--surface); color: var(--fg); font: inherit; }
   .control-label textarea { min-inline-size: 20ch; resize: vertical; }
   .control-label input[type="number"] { width: 9ch; }
   .control-number-group { display: inline-flex; align-items: center; gap: .5ch; }
+  .control-number-group input[type="range"][data-unset="true"] { opacity: 0.45; }
   .control-submit { padding: .18lh 1ch; border: 1px solid var(--accent); border-radius: 0; background: var(--surface); color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; }
   .control-submit:is(:hover, :focus-visible):not(:disabled) { background: var(--work-hover); color: var(--heading); }
   .control-submit:disabled { opacity: .55; cursor: default; }
@@ -770,6 +1008,7 @@
   .controls-receipt[data-tone="error"] { color: var(--danger); }
 
   .preview-widgets { display: flex; flex-direction: column; gap: .55lh; padding: .55lh 1.2ch; border-bottom: 1px solid var(--line); background: var(--surface); font-size: var(--fs-xs); }
+  .preview-widgets:last-child { border-bottom: 0; }
   .widget-section { display: flex; flex-direction: column; gap: .3lh; }
   .widget-title { color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
   .widget-kpi-grid { display: flex; flex-wrap: wrap; gap: .45lh .8ch; }
@@ -794,4 +1033,26 @@
   .widget-checklist li[data-status="running"] .check-glyph { color: var(--accent); }
   .widget-checklist li[data-status="warn"] .check-glyph { color: var(--warn); }
   .widget-checklist li[data-status="error"] .check-glyph { color: var(--danger); }
+
+  @media (pointer: coarse) {
+    .controls-tabs button,
+    .control-chips button,
+    .control-pip,
+    .control-step-btn,
+    .control-clear-btn,
+    .control-submit {
+      min-block-size: 40px;
+      min-inline-size: 40px;
+    }
+    .control-check {
+      min-block-size: 40px;
+    }
+    .control-label select,
+    .control-label input[type="text"],
+    .control-label input[type="number"],
+    .control-label textarea {
+      min-block-size: 40px;
+      font-size: max(1rem, 16px);
+    }
+  }
 </style>

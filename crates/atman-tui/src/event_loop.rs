@@ -2797,8 +2797,13 @@ fn apply_view_command(
         TuiCommand::QuestionOpened { .. } => {}
         TuiCommand::RemoteComposerSnapshot(snapshot) => {
             if ticket.is_some() && app.app.input_preference_pending.as_ref() == ticket {
+                let prompt_suggestion = snapshot.prompt_suggestion;
                 app.app.install_remote_trust(&snapshot);
                 app.app.items.remote.composer = Some(snapshot);
+                app.app
+                    .items
+                    .remote
+                    .observe_composer_prompt_suggestion(prompt_suggestion);
                 app.app.mark_visual_dirty();
             }
         }
@@ -3243,6 +3248,15 @@ fn apply_view_command(
                 app.app.settings.invalidate();
                 if let Some(source) = app.app.presentation_settings.as_ref() {
                     source.invalidate();
+                }
+                if let crate::settings::SettingsMutation::PromptSuggestion { enabled } =
+                    request.action
+                {
+                    if app.app.active_host_alias().is_some() || app.app.settings.is_remote() {
+                        app.app.items.remote.prompt_suggestion = Some(enabled);
+                    }
+                    app.app.clear_prompt_suggestion();
+                    app.app.mark_visual_dirty();
                 }
             }
             app.wm

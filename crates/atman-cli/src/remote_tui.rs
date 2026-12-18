@@ -2390,7 +2390,19 @@ async fn control(
                 settings::spawn_mutate_local_provider(mutation, request.replies);
             }
             TuiControl::MutateSettings(mutation) => {
-                mutate_local_settings(mutation, request.replies);
+                if let atman_tui::settings::SettingsMutation::PromptSuggestion { enabled } =
+                    mutation.action
+                {
+                    mutate_remote_prompt_suggestion(
+                        clients.borrow().clone(),
+                        mutation,
+                        enabled,
+                        Some(refresh.clone()),
+                        request.replies,
+                    );
+                } else {
+                    mutate_local_settings(mutation, request.replies);
+                }
             }
             _ => {
                 let _ = request.replies.send(TuiCommand::Toast {
@@ -2400,6 +2412,48 @@ async fn control(
             }
         }
     }
+}
+
+pub(super) fn mutate_remote_prompt_suggestion(
+    client: HttpClient,
+    mutation: atman_tui::settings::SettingsMutationRequest,
+    enabled: bool,
+    refresh: Option<mpsc::Sender<()>>,
+    replies: ControlReplies,
+) {
+    let Some(replies) = replies.begin_publication() else {
+        return;
+    };
+    tokio::spawn(async move {
+        let result = match client
+            .has_method(atman_proto::methods::Method::SettingsPromptSuggestionSet)
+            .await
+        {
+            Ok(true) => client
+                .set_prompt_suggestion_setting(enabled)
+                .await
+                .map(|setting| {
+                    if let Some(refresh) = &refresh {
+                        let _ = refresh.try_send(());
+                    }
+                    if setting.enabled {
+                        "Prompt suggestions enabled on remote Host".into()
+                    } else {
+                        "Prompt suggestions disabled on remote Host".into()
+                    }
+                })
+                .map_err(|error| format!("{error:#}")),
+            Ok(false) => Err(
+                "Connected remote Host does not support settings.prompt_suggestion.set; upgrade the remote daemon to change this setting"
+                    .into(),
+            ),
+            Err(error) => Err(format!("{error:#}")),
+        };
+        let _ = replies.send(TuiCommand::SettingsMutationResult {
+            request: mutation,
+            result,
+        });
+    });
 }
 
 pub(crate) fn mutate_local_settings(
@@ -3197,11 +3251,14 @@ mod preview_interact_tests {
         preview_block_calls: AtomicUsize,
         preview_interact_calls: AtomicUsize,
         submit_calls: AtomicUsize,
+        prompt_suggestion_set_calls: AtomicUsize,
         expire_first_token: std::sync::atomic::AtomicBool,
         reject_token_field: std::sync::atomic::AtomicBool,
         advertise_preview: bool,
+        advertise_prompt_suggestion_set: bool,
         last_submit_text: tokio::sync::Mutex<Option<String>>,
         last_interact_req_id: tokio::sync::Mutex<Option<Uuid>>,
+        last_prompt_suggestion_enabled: tokio::sync::Mutex<Option<bool>>,
     }
 
     async fn spawn_mock_rpc(state: Arc<MockState>) -> (String, tokio::task::JoinHandle<()>) {
@@ -3230,6 +3287,12 @@ mod preview_interact_tests {
                                     methods.insert(
                                         Method::FlowPreviewInteract.name().to_owned(),
                                         Method::FlowPreviewInteract.capability(),
+                                    );
+                                }
+                                if state.advertise_prompt_suggestion_set {
+                                    methods.insert(
+                                        Method::SettingsPromptSuggestionSet.name().to_owned(),
+                                        Method::SettingsPromptSuggestionSet.capability(),
                                     );
                                 }
                                 JsonRpcResponse::ok(
@@ -3321,6 +3384,19 @@ mod preview_interact_tests {
                                         },
                                     })
                                     .unwrap(),
+                                )
+                            }
+                            "settings.prompt_suggestion.set" => {
+                                state
+                                    .prompt_suggestion_set_calls
+                                    .fetch_add(1, Ordering::SeqCst);
+                                let parsed: atman_proto::settings::PromptSuggestionSetting =
+                                    serde_json::from_value(req.params.unwrap()).unwrap();
+                                *state.last_prompt_suggestion_enabled.lock().await =
+                                    Some(parsed.enabled);
+                                JsonRpcResponse::ok(
+                                    req.id,
+                                    serde_json::to_value(parsed).unwrap(),
                                 )
                             }
                             other => JsonRpcResponse::err(
@@ -3463,6 +3539,100 @@ mod preview_interact_tests {
         let text = legacy_state.last_submit_text.lock().await.clone().unwrap();
         assert!(text.contains("\"type\":\"preview_interaction\""));
         assert!(text.contains("\"action\":\"ping\""));
+        legacy_server.abort();
+    }
+
+    #[tokio::test]
+    async fn remote_prompt_suggestion_setting_calls_rpc_and_reports_unsupported_hosts() {
+        let flow = FlowRef {
+            session_id: Uuid::now_v7().into(),
+            instance_id: atman_runtime::flow_store::FlowInstanceId::now(),
+        };
+        let binding = atman_tui::control::ViewBinding {
+            view_id: Uuid::now_v7(),
+            revision: 1,
+            flow: flow.into(),
+        };
+        let (host, mut incoming) = mpsc::unbounded_channel();
+        let (sender, mut receipts) =
+            atman_tui::control::ControlSender::for_flow(binding, host);
+
+        let modern_state = Arc::new(MockState {
+            advertise_prompt_suggestion_set: true,
+            ..Default::default()
+        });
+        let (endpoint, server) = spawn_mock_rpc(modern_state.clone()).await;
+        let client = HttpClient::new(&endpoint, "tok").unwrap();
+
+        let req = atman_tui::settings::SettingsMutationRequest {
+            id: Uuid::now_v7(),
+            action: atman_tui::settings::SettingsMutation::PromptSuggestion { enabled: false },
+        };
+        sender
+            .send_tracked(TuiControl::MutateSettings(req.clone()))
+            .unwrap();
+        let bound = incoming.try_recv().unwrap();
+        let (refresh_tx, mut refresh_rx) = mpsc::channel(1);
+        mutate_remote_prompt_suggestion(
+            client,
+            req.clone(),
+            false,
+            Some(refresh_tx),
+            bound.replies,
+        );
+        let reply = receipts.recv().await.unwrap();
+        let TuiCommand::SettingsMutationResult { request, result } = reply.command else {
+            panic!("expected SettingsMutationResult");
+        };
+        assert_eq!(request.id, req.id);
+        assert!(result.is_ok(), "{result:?}");
+        assert!(refresh_rx.try_recv().is_ok());
+        assert_eq!(
+            modern_state
+                .prompt_suggestion_set_calls
+                .load(Ordering::SeqCst),
+            1
+        );
+        assert_eq!(
+            *modern_state.last_prompt_suggestion_enabled.lock().await,
+            Some(false)
+        );
+        server.abort();
+
+        let legacy_state = Arc::new(MockState {
+            advertise_prompt_suggestion_set: false,
+            ..Default::default()
+        });
+        let (legacy_endpoint, legacy_server) = spawn_mock_rpc(legacy_state.clone()).await;
+        let legacy_client = HttpClient::new(&legacy_endpoint, "tok").unwrap();
+        let legacy_req = atman_tui::settings::SettingsMutationRequest {
+            id: Uuid::now_v7(),
+            action: atman_tui::settings::SettingsMutation::PromptSuggestion { enabled: true },
+        };
+        sender
+            .send_tracked(TuiControl::MutateSettings(legacy_req.clone()))
+            .unwrap();
+        let legacy_bound = incoming.try_recv().unwrap();
+        mutate_remote_prompt_suggestion(
+            legacy_client,
+            legacy_req.clone(),
+            true,
+            None,
+            legacy_bound.replies,
+        );
+        let legacy_reply = receipts.recv().await.unwrap();
+        let TuiCommand::SettingsMutationResult { request, result } = legacy_reply.command else {
+            panic!("expected SettingsMutationResult");
+        };
+        assert_eq!(request.id, legacy_req.id);
+        let err = result.expect_err("legacy host without method should report clear error");
+        assert!(err.contains("settings.prompt_suggestion.set"), "{err}");
+        assert_eq!(
+            legacy_state
+                .prompt_suggestion_set_calls
+                .load(Ordering::SeqCst),
+            0
+        );
         legacy_server.abort();
     }
 }

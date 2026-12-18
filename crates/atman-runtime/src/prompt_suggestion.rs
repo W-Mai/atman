@@ -193,42 +193,9 @@ pub async fn generate_for_worker(
     let messages = context.messages_full();
     let user_prompt = extract_context(&messages, &snapshot, worker.is_transient())?;
 
-    let (model_cfg, provider) = match configured_model {
-        Some(alias) => {
-            let cfg = executor.providers.models().model_call_config(&alias);
-            let provider = executor.providers.resolve_call(&cfg).ok()??;
-            (cfg, provider)
-        }
-        None => {
-            let cheap = executor
-                .providers
-                .models()
-                .model_call_config(DEFAULT_MODEL_ALIAS);
-            match executor.providers.resolve_call(&cheap) {
-                Ok(Some(provider)) => (cheap, provider),
-                _ => {
-                    let preferred = context.input_preferences().and_then(|prefs| prefs.model);
-                    let preferred_resolved = preferred.as_deref().and_then(|alias| {
-                        let cfg = executor.providers.models().model_call_config(alias);
-                        executor
-                            .providers
-                            .resolve_call(&cfg)
-                            .ok()
-                            .flatten()
-                            .map(|p| (cfg, p))
-                    });
-                    match preferred_resolved {
-                        Some(pair) => pair,
-                        None => {
-                            let smart = executor.providers.models().model_call_config("smart");
-                            let provider = executor.providers.resolve_call(&smart).ok()??;
-                            (smart, provider)
-                        }
-                    }
-                }
-            }
-        }
-    };
+    let preferred = context.input_preferences().and_then(|prefs| prefs.model);
+    let (model_cfg, provider) =
+        resolve_suggestion_model(executor, configured_model.as_deref(), preferred.as_deref())?;
 
     let cache_key = CacheKey {
         flow_id: worker.address().instance_id.clone(),
@@ -305,6 +272,44 @@ pub async fn generate_for_worker(
             None
         }
     }
+}
+
+fn resolve_suggestion_model(
+    executor: &Executor,
+    configured_model: Option<&str>,
+    preferred_model: Option<&str>,
+) -> Option<(
+    crate::model_registry::ModelCallConfig,
+    Arc<dyn crate::provider::Provider>,
+)> {
+    let try_alias = |alias: &str| {
+        let trimmed = alias.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let cfg = executor.providers.models().model_call_config(trimmed);
+        executor
+            .providers
+            .resolve_call(&cfg)
+            .ok()
+            .flatten()
+            .map(|provider| (cfg, provider))
+    };
+
+    if let Some(alias) = configured_model
+        && let Some(pair) = try_alias(alias)
+    {
+        return Some(pair);
+    }
+    if let Some(pair) = try_alias(DEFAULT_MODEL_ALIAS) {
+        return Some(pair);
+    }
+    if let Some(alias) = preferred_model
+        && let Some(pair) = try_alias(alias)
+    {
+        return Some(pair);
+    }
+    try_alias("smart")
 }
 
 fn is_eligible(
@@ -931,5 +936,226 @@ mod tests {
         .await;
         assert_eq!(disabled, None);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn configured_model_failure_falls_back_through_cheap_preferred_and_smart() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        let config_dir = root.path().join("config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        // Configure an unresolvable prompt_suggestion_model alongside real fallback aliases.
+        std::fs::write(
+            config_dir.join("config.toml"),
+            r#"
+[composer]
+prompt_suggestion_model = "missing-provider/gone"
+
+[providers.cheap-provider]
+kind = "openai-compat"
+api_key = "test-key"
+base_url = "https://gateway.example/v1"
+
+[providers.pref-provider]
+kind = "openai-compat"
+api_key = "test-key"
+base_url = "https://gateway.example/v1"
+
+[providers.smart-provider]
+kind = "openai-compat"
+api_key = "test-key"
+base_url = "https://gateway.example/v1"
+
+[models.cheap_model]
+provider = "cheap-provider"
+model = "vendor/cheap-model"
+
+[models.pref_model]
+provider = "pref-provider"
+model = "vendor/pref-model"
+
+[models.smart_model]
+provider = "smart-provider"
+model = "vendor/smart-model"
+
+[alias.cheap]
+model = "cheap_model"
+
+[alias.smart]
+model = "smart_model"
+"#,
+        )
+        .unwrap();
+        let hub = ConfigHub::from_config_dir(&config_dir);
+        hub.reload().unwrap();
+
+        let cheap_calls = Arc::new(AtomicUsize::new(0));
+        let pref_calls = Arc::new(AtomicUsize::new(0));
+        let smart_calls = Arc::new(AtomicUsize::new(0));
+
+        // 1) Configured model missing -> falls back to `cheap`.
+        let mut exec_cheap = Executor::new();
+        exec_cheap.providers =
+            crate::provider::ProviderRegistry::with_models(hub.models().clone());
+        exec_cheap.providers.register(Arc::new(NamedCountingProvider {
+            name: "cheap-provider",
+            calls: cheap_calls.clone(),
+            reply: "fallback via cheap".into(),
+        }));
+        exec_cheap.providers.register(Arc::new(NamedCountingProvider {
+            name: "smart-provider",
+            calls: smart_calls.clone(),
+            reply: "fallback via smart".into(),
+        }));
+        let (cfg, prov) = resolve_suggestion_model(
+            &exec_cheap,
+            Some("missing-provider/gone"),
+            Some("pref_model"),
+        )
+        .expect("should fall back to cheap");
+        assert_eq!(cfg.api_model, "vendor/cheap-model");
+        assert_eq!(prov.name(), "cheap-provider");
+
+        // 2) Configured & cheap both missing -> falls back to session preferred model.
+        let mut exec_pref = Executor::new();
+        exec_pref.providers =
+            crate::provider::ProviderRegistry::with_models(hub.models().clone());
+        exec_pref.providers.register(Arc::new(NamedCountingProvider {
+            name: "pref-provider",
+            calls: pref_calls.clone(),
+            reply: "fallback via preferred".into(),
+        }));
+        exec_pref.providers.register(Arc::new(NamedCountingProvider {
+            name: "smart-provider",
+            calls: smart_calls.clone(),
+            reply: "fallback via smart".into(),
+        }));
+        let (cfg, prov) = resolve_suggestion_model(
+            &exec_pref,
+            Some("missing-provider/gone"),
+            Some("pref_model"),
+        )
+        .expect("should fall back to preferred");
+        assert_eq!(cfg.api_model, "vendor/pref-model");
+        assert_eq!(prov.name(), "pref-provider");
+
+        // 3) Configured, cheap, and preferred all missing -> falls back to `smart`.
+        let mut exec_smart = Executor::new();
+        exec_smart.providers =
+            crate::provider::ProviderRegistry::with_models(hub.models().clone());
+        exec_smart.providers.register(Arc::new(NamedCountingProvider {
+            name: "smart-provider",
+            calls: smart_calls.clone(),
+            reply: "fallback via smart".into(),
+        }));
+        let (cfg, prov) = resolve_suggestion_model(
+            &exec_smart,
+            Some("missing-provider/gone"),
+            Some("pref_model"),
+        )
+        .expect("should fall back to smart");
+        assert_eq!(cfg.api_model, "vendor/smart-model");
+        assert_eq!(prov.name(), "smart-provider");
+
+        // End-to-end check through `generate_for_worker` with unresolvable configured model.
+        let host = RuntimeHost::default();
+        let session_id = Uuid::now_v7();
+        let session = host
+            .create_session(
+                &data,
+                SessionDescriptor {
+                    id: session_id,
+                    title: "Fallback".into(),
+                    project: None,
+                    configuration: Default::default(),
+                },
+            )
+            .await
+            .unwrap();
+        let worker = session
+            .create_flow(FlowDescriptor {
+                address: FlowRef {
+                    session_id: session_id.into(),
+                    instance_id: FlowInstanceId::now(),
+                },
+                creation_request: Uuid::now_v7(),
+                created_by: None,
+                content: EntrySnapshot {
+                    name: "main".into(),
+                    path: "main.at".into(),
+                    bundle: crate::source_program::RevisionBundle {
+                        entry: "entry:main.at".into(),
+                        edges: Default::default(),
+                        sources: [(
+                            "entry:main.at".into(),
+                            "flow main(input: string) -> string { return input }".into(),
+                        )]
+                        .into(),
+                    },
+                }
+                .into(),
+            })
+            .await
+            .unwrap();
+        let head = worker
+            .view_snapshot()
+            .await
+            .unwrap()
+            .status
+            .history_head
+            .unwrap();
+        let turn = crate::event::TurnId::new(Uuid::now_v7().into());
+        worker
+            .context()
+            .append_message(Message::user_text(turn.clone(), "check fallback"), None);
+        let mut reply = Message::assistant_text(turn, "done");
+        reply.origin = MessageOrigin::FinalAnswer;
+        worker.context().append_message(reply, None);
+
+        let suggestion = generate_for_worker(
+            &worker,
+            &exec_smart,
+            &hub,
+            FreshnessKey::Durable(head),
+            Vec::new(),
+            CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(suggestion.as_deref(), Some("fallback via smart"));
+        assert_eq!(smart_calls.load(Ordering::SeqCst), 1);
+    }
+
+    struct NamedCountingProvider {
+        name: &'static str,
+        calls: Arc<AtomicUsize>,
+        reply: String,
+    }
+
+    impl Provider for NamedCountingProvider {
+        fn name(&self) -> &str {
+            self.name
+        }
+
+        fn call<'a>(
+            &'a self,
+            req: LlmRequest,
+        ) -> crate::tool::BoxFut<'a, Result<AssistantMessage, crate::RuntimeError>> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                let turn = crate::event::TurnId::new(Uuid::now_v7().into());
+                Ok(AssistantMessage {
+                    message: Message::assistant_text(turn, self.reply.clone()),
+                    stop_reason: StopReason::End,
+                    token_usage: Default::default(),
+                    timing: CallTiming::default(),
+                    model: req.model,
+                    response_id: None,
+                })
+            })
+        }
+
+        fn call_streaming(&self, _req: LlmRequest) -> crate::Observable<AssistantMessage> {
+            unimplemented!("call_streaming is unused in prompt_suggestion tests")
+        }
     }
 }

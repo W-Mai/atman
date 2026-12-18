@@ -492,10 +492,15 @@ impl FormModal {
         let result = if self.open {
             Err("Finish or close the current form first".into())
         } else {
+            let remote_prompt_suggestion = (preference
+                == crate::settings::Preference::PromptSuggestion
+                && (app.active_host_alias().is_some() || app.settings.is_remote()))
+            .then(|| app.prompt_suggestion_enabled());
             crate::settings::PreferenceRead::start(
                 preference,
                 app.settings.clone(),
                 app.project_root.clone(),
+                remote_prompt_suggestion,
             )
         };
         match result {
