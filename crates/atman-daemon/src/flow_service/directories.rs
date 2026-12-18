@@ -168,18 +168,25 @@ pub async fn read_host_watch_directory(
                 snapshot: Ok(snapshot),
                 ..
             } => {
-                if !snapshot.records.is_empty() {
+                let total = snapshot.records.len() + snapshot.remote_mesh.len();
+                if total > 0 {
+                    let active_local = snapshot
+                        .records
+                        .iter()
+                        .filter(|row| {
+                            watcher_status(&row.registration) == WatcherStatus::Active
+                        })
+                        .count();
+                    let active_mesh = snapshot
+                        .remote_mesh
+                        .iter()
+                        .filter(|mesh| mesh.status.is_active())
+                        .count();
                     response.owners.push(WatcherDirectoryOwner {
                         owner: address(&owner),
                         title: snapshot.title,
-                        total: snapshot.records.len(),
-                        active: snapshot
-                            .records
-                            .iter()
-                            .filter(|row| {
-                                watcher_status(&row.registration) == WatcherStatus::Active
-                            })
-                            .count(),
+                        total,
+                        active: active_local + active_mesh,
                     });
                 }
             }
@@ -289,33 +296,48 @@ fn mesh_watcher_row(mesh: atman_runtime::remote_host::PersistedMeshWatcher) -> W
         MeshWatcherStatus::Exited => WatcherStatus::Exited,
         MeshWatcherStatus::SourceClosed => WatcherStatus::SourceClosed,
     };
+    let pending = mesh.pending_coalesced_count();
+    let host = mesh.entry.alias.clone();
     let handle = mesh.display_handle();
-    let source = match mesh.target {
+    let target_display = format!("@{handle}");
+    let (target_kind, event_label, source) = match &mesh.target {
         MeshWatchTarget::Flow {
             instance_id, event, ..
         } => {
-            let pattern = mesh.pattern.unwrap_or_else(|| match event {
-                MeshFlowWatchEvent::FinalAnswer => "final_answer".into(),
-                MeshFlowWatchEvent::TurnCompleted { .. } => "turn_completed".into(),
-                MeshFlowWatchEvent::InstanceClosed => "instance_closed".into(),
-            });
+            let event_name = match event {
+                MeshFlowWatchEvent::FinalAnswer => "final_answer",
+                MeshFlowWatchEvent::TurnCompleted { .. } => "turn_completed",
+                MeshFlowWatchEvent::InstanceClosed => "instance_closed",
+            };
+            let pattern = mesh
+                .pattern
+                .clone()
+                .unwrap_or_else(|| event_name.to_owned());
+            (
+                "flow".to_owned(),
+                Some(event_name.to_owned()),
+                WatcherSource::Process {
+                    source: WatcherProcess {
+                        kind: WatcherProcessKind::Bash,
+                        handle,
+                        incarnation: *instance_id,
+                    },
+                    pattern,
+                },
+            )
+        }
+        MeshWatchTarget::Terminal { task_id, .. } => (
+            "terminal".to_owned(),
+            None,
             WatcherSource::Process {
                 source: WatcherProcess {
-                    kind: WatcherProcessKind::Bash,
+                    kind: WatcherProcessKind::Terminal,
                     handle,
-                    incarnation: instance_id,
+                    incarnation: *task_id,
                 },
-                pattern,
-            }
-        }
-        MeshWatchTarget::Terminal { task_id, .. } => WatcherSource::Process {
-            source: WatcherProcess {
-                kind: WatcherProcessKind::Terminal,
-                handle,
-                incarnation: task_id,
+                pattern: mesh.pattern.clone().unwrap_or_else(|| "Terminal exit".into()),
             },
-            pattern: mesh.pattern.unwrap_or_else(|| "exit != 0".into()),
-        },
+        ),
     };
     let registered_at = chrono::DateTime::from_timestamp_millis(mesh.registered_at_unix_ms as i64)
         .unwrap_or_else(chrono::Utc::now)
@@ -324,6 +346,25 @@ fn mesh_watcher_row(mesh: atman_runtime::remote_host::PersistedMeshWatcher) -> W
         .expires_at_unix_ms
         .and_then(|ms| chrono::DateTime::from_timestamp_millis(ms as i64))
         .map(|dt| dt.to_rfc3339());
+    let last_matched_at = mesh
+        .last_matched_at_unix_ms
+        .or(mesh.last_fired_unix_ms)
+        .and_then(|ms| chrono::DateTime::from_timestamp_millis(ms as i64))
+        .map(|dt| dt.to_rfc3339());
+    let last_event = if let Some(err) = &mesh.last_error {
+        Some(format!("error: {err}"))
+    } else if let Some(ts) = &last_matched_at {
+        Some(format!("matched ({ts})"))
+    } else {
+        match mesh.status {
+            MeshWatcherStatus::Active => None,
+            MeshWatcherStatus::Matched => Some("matched".into()),
+            MeshWatcherStatus::Cancelled => Some("cancelled".into()),
+            MeshWatcherStatus::Expired => Some("expired".into()),
+            MeshWatcherStatus::Exited => Some("exited".into()),
+            MeshWatcherStatus::SourceClosed => Some("source_closed".into()),
+        }
+    };
 
     WatcherRow {
         definition: WatcherDefinition {
@@ -335,10 +376,21 @@ fn mesh_watcher_row(mesh: atman_runtime::remote_host::PersistedMeshWatcher) -> W
         status,
         registered_at,
         matched: mesh.matched_total as usize,
-        pending: 0,
+        pending,
         input_committed: mesh.fires_count as usize,
-        cancelled: 0,
-        last_event: None,
+        cancelled: usize::from(mesh.status == MeshWatcherStatus::Cancelled),
+        last_event,
+        remote_mesh: Some(RemoteMeshWatcherMeta {
+            host,
+            target_kind,
+            target: target_display,
+            event: event_label,
+            cooldown_ms: mesh.cooldown_ms,
+            max_fires: mesh.max_fires,
+            fires_count: mesh.fires_count,
+            last_matched_at,
+            last_error: mesh.last_error,
+        }),
     }
 }
 
@@ -403,6 +455,7 @@ fn watcher(row: WatchRecord) -> WatcherRow {
         input_committed: row.progress.input_committed,
         cancelled: row.progress.cancelled,
         last_event: row.progress.last_delivery.map(|delivery| delivery.event),
+        remote_mesh: None,
     }
 }
 
@@ -604,6 +657,26 @@ pub(super) async fn save(state: &DaemonState, request: SaveWatcherRequest) -> Re
         expected.as_ref().is_none_or(|current| current.id() != id),
         "replacement requires a new watcher identity"
     );
+    if let Some(current) = &expected {
+        let session_dir = state
+            .data_dir()
+            .join("runtime-v1")
+            .join("sessions")
+            .join(owner.session_id.0.to_string());
+        let is_remote_mesh = atman_runtime::remote_host::list_remote_mesh_watchers_async(
+            session_dir,
+            owner.instance_id.0.0,
+            false,
+        )
+        .await
+        .into_iter()
+        .any(|mesh| mesh.watch_id == current.id());
+        if is_remote_mesh {
+            anyhow::bail!(
+                "Remote mesh watchers cannot be edited in place; cancel and re-create instead."
+            );
+        }
+    }
     let host = &super::service(state).host;
     host.open_session(state.data_dir(), owner.session_id.0)
         .await?;
@@ -645,11 +718,13 @@ pub(super) async fn cancel(state: &DaemonState, request: CancelWatcherRequest) -
         .join("runtime-v1")
         .join("sessions")
         .join(owner.session_id.0.to_string());
-    if atman_runtime::remote_host::cancel_remote_mesh_watcher(
-        &session_dir,
+    if atman_runtime::remote_host::cancel_remote_mesh_watcher_async(
+        session_dir,
         owner.instance_id.0.0,
         request.id,
-    ) {
+    )
+    .await
+    {
         let receipt = worker.subscribe_commits().borrow().clone();
         return Ok(serde_json::to_value(CancelWatcherResponse {
             flow: request.flow,

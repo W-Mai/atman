@@ -97,17 +97,46 @@ pub fn parse_remote_watch_handle(
         (h.to_owned(), rest.trim())
     };
 
+    let explicit_source = match source_override.map(str::trim).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(s) if s.eq_ignore_ascii_case("flow") || s.eq_ignore_ascii_case("agent") => {
+            Some("flow")
+        }
+        Some(s) if s.eq_ignore_ascii_case("terminal") => Some("terminal"),
+        Some(s) if s.eq_ignore_ascii_case("bash") => {
+            anyhow::bail!(
+                "remote bash process watching is not supported yet; watch a remote flow (<host>:<session_id>[/<instance_id>]) or remote terminal (<host>:<session_id>[/<instance_id>]/term/<task_id>) instead"
+            );
+        }
+        Some(other) => {
+            anyhow::bail!(
+                "unsupported remote watch source `{other}`; expected `flow` or `terminal`"
+            );
+        }
+    };
+
     let (flow_part, inline_term) = if let Some((left, right)) = body.split_once("/term/") {
-        (left, Some(Some(right.trim().to_owned())))
+        let selector = right.trim();
+        if selector.is_empty() {
+            anyhow::bail!(
+                "remote terminal handle `{raw_handle}` has an empty terminal selector after `/term/`; provide a terminal task UUID/label or omit the trailing slash"
+            );
+        }
+        (left, Some(Some(selector.to_owned())))
     } else if let Some(left) = body.strip_suffix("/term") {
         (left, Some(None))
     } else {
         (body, None)
     };
     let (session_id, instance_id) = parse_session_flow_pair(flow_part)?;
-    let wants_terminal = inline_term.is_some()
-        || terminal_id_override.is_some_and(|s| !s.trim().is_empty())
-        || source_override.is_some_and(|s| s.eq_ignore_ascii_case("terminal"));
+    let has_terminal_hint =
+        inline_term.is_some() || terminal_id_override.is_some_and(|s| !s.trim().is_empty());
+    if explicit_source == Some("flow") && has_terminal_hint {
+        anyhow::bail!(
+            "conflicting remote watch options: `source: \"flow\"` cannot be combined with a `/term` handle or `terminal_id`"
+        );
+    }
+    let wants_terminal = explicit_source == Some("terminal") || has_terminal_hint;
 
     let target = if wants_terminal {
         let selector = terminal_id_override
@@ -221,5 +250,137 @@ mod tests {
         let b = derive_deterministic_uuid(b"test:tag:", &[req.as_bytes()]);
         assert_eq!(a, b);
         assert_eq!(a.get_version_num(), 5);
+    }
+
+    #[test]
+    fn parse_remote_watch_handle_validates_targets_and_sources() {
+        let sid = Uuid::now_v7();
+        let iid = Uuid::now_v7();
+        let tid = Uuid::now_v7();
+
+        // Local handles return Ok(None).
+        assert_eq!(
+            parse_remote_watch_handle(&sid.to_string(), None, None, None).unwrap(),
+            None
+        );
+        assert_eq!(
+            parse_remote_watch_handle(&format!("{sid}/{iid}"), Some("local"), None, None).unwrap(),
+            None
+        );
+
+        // Valid remote flow handles (session-only and session/instance).
+        assert_eq!(
+            parse_remote_watch_handle(&format!("gpu-box:{sid}"), None, Some("flow"), None).unwrap(),
+            Some(ParsedRemoteWatchHandle {
+                host: "gpu-box".into(),
+                target: RemoteWatchTargetSpec::Flow {
+                    session_id: sid,
+                    instance_id: None,
+                },
+            })
+        );
+        assert_eq!(
+            parse_remote_watch_handle(&format!("gpu-box:{sid}/{iid}"), None, Some("agent"), None)
+                .unwrap(),
+            Some(ParsedRemoteWatchHandle {
+                host: "gpu-box".into(),
+                target: RemoteWatchTargetSpec::Flow {
+                    session_id: sid,
+                    instance_id: Some(iid),
+                },
+            })
+        );
+
+        // Valid remote terminal handles via inline `/term`, `/term/<selector>`, `source`, or `terminal_id`.
+        assert_eq!(
+            parse_remote_watch_handle(&format!("gpu-box:{sid}/{iid}/term/{tid}"), None, None, None)
+                .unwrap(),
+            Some(ParsedRemoteWatchHandle {
+                host: "gpu-box".into(),
+                target: RemoteWatchTargetSpec::Terminal {
+                    session_id: sid,
+                    instance_id: Some(iid),
+                    terminal_selector: Some(tid.to_string()),
+                },
+            })
+        );
+        assert_eq!(
+            parse_remote_watch_handle(&format!("gpu-box:{sid}/term"), None, None, None).unwrap(),
+            Some(ParsedRemoteWatchHandle {
+                host: "gpu-box".into(),
+                target: RemoteWatchTargetSpec::Terminal {
+                    session_id: sid,
+                    instance_id: None,
+                    terminal_selector: None,
+                },
+            })
+        );
+        assert_eq!(
+            parse_remote_watch_handle(
+                &format!("{sid}/{iid}"),
+                Some("gpu-box"),
+                Some("terminal"),
+                Some("train")
+            )
+            .unwrap(),
+            Some(ParsedRemoteWatchHandle {
+                host: "gpu-box".into(),
+                target: RemoteWatchTargetSpec::Terminal {
+                    session_id: sid,
+                    instance_id: Some(iid),
+                    terminal_selector: Some("train".into()),
+                },
+            })
+        );
+
+        // Unsupported `source: "bash"` fails cleanly with actionable guidance (even with non-UUID bash handle!).
+        let bash_err =
+            parse_remote_watch_handle("gpu-box:bg-1", None, Some("bash"), None).unwrap_err();
+        assert!(
+            format!("{bash_err:#}").contains("remote bash process watching is not supported"),
+            "{bash_err:#}"
+        );
+        let bash_uuid_err =
+            parse_remote_watch_handle(&format!("gpu-box:{sid}"), None, Some("bash"), None)
+                .unwrap_err();
+        assert!(
+            format!("{bash_uuid_err:#}").contains("remote bash process watching is not supported"),
+            "{bash_uuid_err:#}"
+        );
+
+        // Unknown source string fails cleanly.
+        let unknown_err =
+            parse_remote_watch_handle(&format!("gpu-box:{sid}"), None, Some("docker"), None)
+                .unwrap_err();
+        assert!(
+            format!("{unknown_err:#}").contains("unsupported remote watch source `docker`"),
+            "{unknown_err:#}"
+        );
+
+        // Conflicting `source: "flow"` + `/term/...` fails cleanly.
+        let conflict_err = parse_remote_watch_handle(
+            &format!("gpu-box:{sid}/term/{tid}"),
+            None,
+            Some("flow"),
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            format!("{conflict_err:#}").contains("conflicting remote watch options"),
+            "{conflict_err:#}"
+        );
+
+        // Trailing `/term/` with empty selector fails cleanly.
+        let empty_term_err =
+            parse_remote_watch_handle(&format!("gpu-box:{sid}/term/"), None, None, None)
+                .unwrap_err();
+        assert!(
+            format!("{empty_term_err:#}").contains("empty terminal selector"),
+            "{empty_term_err:#}"
+        );
+
+        // Invalid session or instance UUID fails cleanly.
+        assert!(parse_remote_watch_handle("gpu-box:not-a-uuid", None, None, None).is_err());
+        assert!(parse_remote_watch_handle(&format!("gpu-box:{sid}/bad-iid"), None, None, None).is_err());
     }
 }

@@ -18,6 +18,8 @@ pub struct WatchCatalogSnapshot {
     pub cursor: CommitReceipt,
     pub trailing_bytes: u64,
     pub records: Vec<WatchRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_mesh: Vec<crate::remote_host::PersistedMeshWatcher>,
 }
 
 impl SessionCatalog {
@@ -29,17 +31,28 @@ impl SessionCatalog {
         visible: impl Fn(Uuid) -> io::Result<bool>,
         authorize: impl Fn(&FlowRef) -> io::Result<()>,
     ) -> io::Result<WatchCatalogPage> {
-        self.scan_page(cursor, limit, visible, authorize, |flow, _| {
-            Ok(WatchCatalogSnapshot {
-                title: flow.descriptor.content.title().into(),
-                cursor: flow
-                    .journal
-                    .cursor
-                    .ok_or_else(|| invalid("flow journal has no creation"))?,
-                trailing_bytes: flow.journal.trailing_bytes,
-                records: flow.watchers,
-            })
-        })
+        self.scan_page_observed(
+            cursor,
+            limit,
+            visible,
+            authorize,
+            |flow, _| {
+                Ok(WatchCatalogSnapshot {
+                    title: flow.descriptor.content.title().into(),
+                    cursor: flow
+                        .journal
+                        .cursor
+                        .ok_or_else(|| invalid("flow journal has no creation"))?,
+                    trailing_bytes: flow.journal.trailing_bytes,
+                    records: flow.watchers,
+                    remote_mesh: Vec::new(),
+                })
+            },
+            |owner, mut snapshot| async move {
+                snapshot.remote_mesh = self.remote_mesh_watchers(&owner).await;
+                Ok(snapshot)
+            },
+        )
         .await
     }
 }

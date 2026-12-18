@@ -53,44 +53,7 @@ fn resolve_local_workspace(ctx: &ToolCtx) -> Result<PathBuf, RuntimeError> {
 
 /// Distinguish transient transport/tunnel failures from remote application or HTTP 4xx errors.
 pub(crate) fn is_transport_error(err: &anyhow::Error) -> bool {
-    let msg = format!("{err:#}").to_ascii_lowercase();
-    // Remote JSON-RPC errors (`-32xxx`) and HTTP 4xx client errors are never transport drops.
-    if msg.contains("error (-32") || msg.contains("returned http 4") {
-        return false;
-    }
-    for cause in err.chain() {
-        if let Some(req_err) = cause.downcast_ref::<reqwest::Error>() {
-            return req_err.is_connect()
-                || req_err.is_timeout()
-                || req_err.is_body()
-                || req_err.is_request();
-        }
-        if let Some(io_err) = cause.downcast_ref::<std::io::Error>() {
-            return matches!(
-                io_err.kind(),
-                std::io::ErrorKind::ConnectionReset
-                    | std::io::ErrorKind::ConnectionAborted
-                    | std::io::ErrorKind::ConnectionRefused
-                    | std::io::ErrorKind::BrokenPipe
-                    | std::io::ErrorKind::UnexpectedEof
-                    | std::io::ErrorKind::TimedOut
-                    | std::io::ErrorKind::NotConnected
-            );
-        }
-    }
-    msg.contains("connection refused")
-        || msg.contains("connection reset")
-        || msg.contains("connection closed")
-        || msg.contains("connection aborted")
-        || msg.contains("broken pipe")
-        || msg.contains("unexpected eof")
-        || msg.contains("channel closed")
-        || msg.contains("error sending request")
-        || msg.contains("error reading a body from connection")
-        || msg.contains("timed out")
-        || msg.contains("returned http 502")
-        || msg.contains("returned http 503")
-        || msg.contains("returned http 504")
+    crate::remote_host::is_transport_error(err)
 }
 
 fn ensure_real_dir_component(parent: &Path, name: &OsStr, req_str: &str) -> Result<PathBuf, String> {

@@ -18,7 +18,7 @@ use crate::{
     tool::ToolCtx,
 };
 
-pub(crate) use client::DEFAULT_CONVERSATION_MAX_PAGES;
+pub(crate) use client::{DEFAULT_CONVERSATION_MAX_PAGES, is_transport_error};
 pub use client::{
     RemoteFlowEntry, RemoteFlowOutput, RemoteFlowPage, RemoteFlowStatus, RemoteHistoryHit,
     RemoteHistoryScope, RemoteHistorySearchResult, RemoteHostClient, RemoteHostProbe,
@@ -37,11 +37,13 @@ pub(crate) use handle::{
 };
 pub use mesh_watch::{
     MeshFlowWatchEvent, MeshWatchTarget, MeshWatcherStatus, PersistedMeshWatcher,
-    RegisterMeshWatcherArgs, cancel_remote_mesh_watcher, list_remote_mesh_watchers,
-    register_remote_mesh_watcher,
+    RegisterMeshWatcherArgs, cancel_remote_mesh_watcher, cancel_remote_mesh_watcher_async,
+    list_remote_mesh_watchers, list_remote_mesh_watchers_async, register_remote_mesh_watcher,
+    register_remote_mesh_watcher_async, remote_mesh_watcher_change_signal,
 };
 pub(crate) use mesh_watch::{
-    has_active_remote_mesh_watchers, resume_persisted_remote_mesh_watchers,
+    has_active_remote_mesh_watchers, normalize_terminal_lines,
+    resume_persisted_remote_mesh_watchers,
 };
 pub(crate) use reply_watch::{
     has_active_remote_reply_watchers, resume_persisted_remote_reply_watchers,

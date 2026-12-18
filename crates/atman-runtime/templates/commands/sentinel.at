@@ -7,7 +7,8 @@ flow sentinel(incident: string, model: string = "smart") -> string {
         capabilities { shell: false }
         invocation { user_message: incident }
     }
-    empty_wait_ms = 0
+    empty_retries = 0
+    empty_wait_ms = 1000
     loop {
         response = llm.call(
             record: false,
@@ -21,8 +22,9 @@ flow sentinel(incident: string, model: string = "smart") -> string {
             tools: [
                 "fs.read", "fs.list", "fs.grep", "output.read",
                 "git.status", "git.diff", "git.log", "git.show",
-                "host.list", "flow.sessions", "flow.instances", "flow.status", "flow.output",
-                "memory.history.read", "memory.history.search",
+                "host.list", "flow.sessions", "flow.instances", "flow.status", "flow.output", "flow.result",
+                "memory.goal.get", "memory.history.read", "memory.history.search", "memory.history.count", "memory.recent_turns",
+                "plan.read", "task.list", "watcher.list",
                 "preview.push", "final.answer",
             ],
         )
@@ -32,7 +34,8 @@ flow sentinel(incident: string, model: string = "smart") -> string {
         }
         tool_uses = extract_tool_uses(reply)
         when !is_empty(tool_uses) {
-            empty_wait_ms = 0
+            empty_retries = 0
+            empty_wait_ms = 1000
             session.push(reply)
             tool_results = dispatch_all(tool_uses)
             session.push(tool_results)
@@ -45,9 +48,12 @@ flow sentinel(incident: string, model: string = "smart") -> string {
             when response.has_thinking {
                 session.push(reply)
             }
-            when empty_wait_ms == 0 {
+            empty_retries = empty_retries + 1
+            when empty_retries > 4 {
+                return final.answer(message: "Sentinel stopped after 4 consecutive empty model responses while diagnosing: " + incident)
+            }
+            when empty_retries == 1 {
                 session.push(message.user("Sentinel continuation control: deliver the structured read-only diagnosis through final.answer without repeating completed inspections."))
-                empty_wait_ms = 1000
             }
             sleep(ms: empty_wait_ms)
             when empty_wait_ms < 8000 {

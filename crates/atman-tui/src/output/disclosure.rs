@@ -209,6 +209,7 @@ mod tests {
                 time: String::new(),
                 body: "matched".into(),
                 disclosure: Disclosure::Summary,
+                remote: None,
             },
             OutputItem::Thinking {
                 text: "thought".into(),

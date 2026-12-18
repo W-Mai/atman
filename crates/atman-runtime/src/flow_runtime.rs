@@ -212,6 +212,20 @@ impl FlowWorker {
         self.context.storage_directory().is_none()
     }
 
+    pub fn session_storage_dir(&self) -> Option<std::path::PathBuf> {
+        self.host
+            .as_ref()
+            .and_then(|host| host.upgrade().ok())
+            .and_then(|host| host.session_storage_dir(self.address.session_id.0))
+            .or_else(|| {
+                self.context
+                    .storage_directory()
+                    .and_then(|d| d.parent())
+                    .and_then(|p| p.parent())
+                    .map(std::path::Path::to_path_buf)
+            })
+    }
+
     pub(crate) fn is_stopping(&self) -> bool {
         self.stopping.load(std::sync::atomic::Ordering::Acquire)
             || self

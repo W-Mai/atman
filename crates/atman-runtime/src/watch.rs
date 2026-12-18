@@ -715,6 +715,9 @@ impl Tool for Watch {
                 let mut baseline_publication_id = None;
                 let mut baseline_flow_revision = None;
                 let mut baseline_flow_active = None;
+                let mut baseline_active_turn = None;
+                let mut baseline_terminal_revision = None;
+                let mut baseline_terminal_lines = Vec::new();
 
                 let target = match parsed_remote.target {
                     crate::remote_host::RemoteWatchTargetSpec::Flow {
@@ -730,11 +733,16 @@ impl Tool for Watch {
                         };
                         let flow_event = match (event.as_deref(), turn.as_deref()) {
                             (None | Some("final_answer"), None) => {
-                                baseline_publication_id = remote
+                                let pubs = remote
                                     .list_output_publications(session_id, iid, None)
                                     .await
-                                    .ok()
-                                    .and_then(|pubs| pubs.last().and_then(|p| p.publication_id));
+                                    .map_err(|e| {
+                                        RuntimeError::ToolFailed(format!(
+                                            "watch: failed to capture baseline publications: {e:#}"
+                                        ))
+                                    })?;
+                                baseline_publication_id =
+                                    pubs.last().and_then(|p| p.publication_id);
                                 crate::remote_host::MeshFlowWatchEvent::FinalAnswer
                             }
                             (Some("turn_completed"), turn_raw) => {
@@ -750,10 +758,27 @@ impl Tool for Watch {
                                     .map_err(|e| {
                                     RuntimeError::ToolFailed(format!("watch: invalid turn_id: {e}"))
                                 })?;
-                                if let Ok(exec) = remote.read_execution(session_id, iid).await {
-                                    baseline_flow_revision = Some(exec.revision);
-                                    baseline_flow_active = Some(exec.is_active_turn_phase());
-                                }
+                                let exec = remote
+                                    .read_execution(session_id, iid)
+                                    .await
+                                    .map_err(|e| {
+                                        RuntimeError::ToolFailed(format!(
+                                            "watch: failed to capture baseline execution state: {e:#}"
+                                        ))
+                                    })?;
+                                baseline_flow_revision = Some(exec.revision);
+                                baseline_flow_active = Some(exec.is_active_turn_phase());
+                                baseline_active_turn = exec.active_turn;
+                                let pubs = remote
+                                    .list_output_publications(session_id, iid, None)
+                                    .await
+                                    .map_err(|e| {
+                                        RuntimeError::ToolFailed(format!(
+                                            "watch: failed to capture baseline publications: {e:#}"
+                                        ))
+                                    })?;
+                                baseline_publication_id =
+                                    pubs.last().and_then(|p| p.publication_id);
                                 crate::remote_host::MeshFlowWatchEvent::TurnCompleted {
                                     turn: parsed_turn,
                                 }
@@ -765,10 +790,17 @@ impl Tool for Watch {
                                             .into(),
                                     ));
                                 }
-                                if let Ok(exec) = remote.read_execution(session_id, iid).await {
-                                    baseline_flow_revision = Some(exec.revision);
-                                    baseline_flow_active = Some(exec.is_active_turn_phase());
-                                }
+                                let exec = remote
+                                    .read_execution(session_id, iid)
+                                    .await
+                                    .map_err(|e| {
+                                        RuntimeError::ToolFailed(format!(
+                                            "watch: failed to capture baseline execution state: {e:#}"
+                                        ))
+                                    })?;
+                                baseline_flow_revision = Some(exec.revision);
+                                baseline_flow_active = Some(exec.is_active_turn_phase());
+                                baseline_active_turn = exec.active_turn;
                                 crate::remote_host::MeshFlowWatchEvent::InstanceClosed
                             }
                             _ => {
@@ -834,6 +866,21 @@ impl Tool for Watch {
                                 parsed_remote.host
                             ))
                         })?;
+                        // Synchronously capture the initial screen baseline before returning watch_id
+                        // so early errors fail registration cleanly and initial viewport lines are
+                        // never replayed as spurious new matches.
+                        let initial_snap = remote
+                            .read_terminal_screen(session_id, iid, matched_task.id, None)
+                            .await
+                            .map_err(|e| {
+                                RuntimeError::ToolFailed(format!(
+                                    "watch: failed to capture initial remote terminal baseline: {e:#}"
+                                ))
+                            })?;
+                        baseline_terminal_revision = Some(initial_snap.revision);
+                        baseline_terminal_lines = crate::remote_host::normalize_terminal_lines(
+                            initial_snap.lines.unwrap_or_default(),
+                        );
                         crate::remote_host::MeshWatchTarget::Terminal {
                             session_id,
                             instance_id: iid,
@@ -843,8 +890,17 @@ impl Tool for Watch {
                     }
                 };
 
+                let target_host =
+                    crate::flow_store::access::AccessTarget::RemoteHost(entry.alias.clone());
+                let authorized_by_durable_grant = client
+                    .allows_durable_scope(&target_host, crate::flow_store::access::FlowAction::Watch)
+                    && client.allows_durable_scope(
+                        &target_host,
+                        crate::flow_store::access::FlowAction::ReadOutput,
+                    );
+
                 let display_handle = target.display_handle(&entry.alias);
-                let watch_id = crate::remote_host::register_remote_mesh_watcher(
+                let watch_id = crate::remote_host::register_remote_mesh_watcher_async(
                     crate::remote_host::RegisterMeshWatcherArgs {
                         local_host: client.weak_host(),
                         local_recipient: client.source().clone(),
@@ -860,8 +916,13 @@ impl Tool for Watch {
                         baseline_publication_id,
                         baseline_flow_revision,
                         baseline_flow_active,
+                        baseline_active_turn,
+                        baseline_terminal_revision,
+                        baseline_terminal_lines,
+                        authorized_by_durable_grant,
                     },
-                )?;
+                )
+                .await?;
                 return Ok(Value::Struct(vec![
                     (
                         "watcher_id".into(),
@@ -1108,11 +1169,13 @@ impl Tool for WatcherList {
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap_or_default()
                         .as_millis() as u64;
-                    for mesh in crate::remote_host::list_remote_mesh_watchers(
-                        &session_dir,
+                    for mesh in crate::remote_host::list_remote_mesh_watchers_async(
+                        session_dir,
                         client.source().instance_id.0.0,
                         true,
-                    ) {
+                    )
+                    .await
+                    {
                         let registered = chrono::DateTime::from_timestamp_millis(
                             mesh.registered_at_unix_ms as i64,
                         )
@@ -1214,11 +1277,12 @@ impl Tool for WatcherUnwatch {
                     .upgrade()
                     .ok()
                     .and_then(|h| h.session_storage_dir(client.source().session_id.0))
-                    && crate::remote_host::cancel_remote_mesh_watcher(
-                        &session_dir,
+                    && crate::remote_host::cancel_remote_mesh_watcher_async(
+                        session_dir,
                         client.source().instance_id.0.0,
                         id,
                     )
+                    .await
                 {
                     return Ok(Value::Unit);
                 }

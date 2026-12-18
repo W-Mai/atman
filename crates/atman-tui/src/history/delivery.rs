@@ -9,7 +9,9 @@ use atman_runtime::message::{Message, MessageOrigin};
 use serde_json::Value;
 
 use super::summary::clean_text;
-use crate::app::{DeliveryKind, Disclosure, NoteLevel, OutputItem};
+use crate::app::{
+    DeliveryKind, Disclosure, NoteLevel, OutputItem, RemoteDeliveryEvent, RemoteDeliveryMeta,
+};
 
 const NATIVE_HEADER: &str = "Runtime inbox delivery.";
 const LEGACY_WATCH_HEADER: &str = "Watcher notifications";
@@ -20,6 +22,7 @@ struct Card {
     label: String,
     time: String,
     body: String,
+    remote: Option<RemoteDeliveryMeta>,
 }
 
 /// The item for a message with `Watcher` or `ChildResult` origin.
@@ -31,6 +34,7 @@ pub(crate) fn delivery_item(origin: MessageOrigin, text: &str) -> OutputItem {
             time: card.time,
             body: card.body,
             disclosure: Disclosure::Summary,
+            remote: card.remote,
         },
         None => OutputItem::SystemNote {
             text: if origin == MessageOrigin::ChildResult {
@@ -54,6 +58,7 @@ pub(crate) fn native_delivery_item(text: &str) -> Option<OutputItem> {
         time: card.time,
         body: card.body,
         disclosure: Disclosure::Summary,
+        remote: card.remote,
     })
 }
 
@@ -93,6 +98,7 @@ pub(crate) fn preview_interaction_delivery(text: &str) -> Option<OutputItem> {
         time: String::new(),
         body: trim_body(&clean_text(&body)),
         disclosure: Disclosure::Summary,
+        remote: None,
     })
 }
 
@@ -251,6 +257,7 @@ fn native(envelope: &Value) -> Option<Card> {
                 label,
                 time: accepted,
                 body,
+                remote: None,
             })
         }
         "process_event" => {
@@ -289,6 +296,7 @@ fn native(envelope: &Value) -> Option<Card> {
                     label: joined(&["watch match", &name]),
                     time,
                     body,
+                    remote: None,
                 });
             }
             let word = signal.replace('_', " ");
@@ -307,6 +315,7 @@ fn native(envelope: &Value) -> Option<Card> {
                 label: joined(&[&format!("process {word}"), &name]),
                 time,
                 body: joined(&[&format!("signal {word}"), &watchers, &position]),
+                remote: None,
             })
         }
         "timer" => {
@@ -336,6 +345,7 @@ fn native(envelope: &Value) -> Option<Card> {
                 label,
                 time,
                 body,
+                remote: None,
             })
         }
         "internal" => {
@@ -356,66 +366,399 @@ fn native(envelope: &Value) -> Option<Card> {
                 label: joined(&["preview", action, topic]),
                 time: accepted,
                 body,
+                remote: None,
             })
         }
-        "watcher" => {
-            let content = data.get("content")?;
-            let kind = content.get("kind").and_then(Value::as_str).unwrap_or("");
-            let host = content
-                .get("host")
+        "watcher" => native_watcher_card(data, accepted),
+        _ => None,
+    }
+}
+
+fn truncate_inline(text: &str, max_chars: usize) -> String {
+    let cleaned = one_line(text);
+    if cleaned.chars().count() <= max_chars {
+        cleaned
+    } else {
+        format!("{}…", cleaned.chars().take(max_chars).collect::<String>())
+    }
+}
+
+fn short_remote_handle(handle: &str) -> String {
+    let cleaned = one_line(handle);
+    let stripped = cleaned.trim_start_matches('@');
+    let without_host = stripped
+        .split_once(':')
+        .map_or(stripped, |(_, rest)| rest.trim());
+    let tail = without_host.rsplit('/').next().unwrap_or(without_host);
+    tail.chars().take(8).collect()
+}
+
+fn display_remote_target(host_raw: &str, handle_raw: &str) -> String {
+    let host = one_line(host_raw).trim_start_matches('@').to_owned();
+    let handle = one_line(handle_raw).trim_start_matches('@').to_owned();
+    if handle.is_empty() {
+        return if host.is_empty() {
+            String::new()
+        } else {
+            format!("@{host}")
+        };
+    }
+    if handle.contains(':') {
+        format!("@{handle}")
+    } else if !host.is_empty() {
+        format!("@{host}:{handle}")
+    } else {
+        handle
+    }
+}
+
+fn extract_remote_session_id(data: &Value, host: &str, handle: &str) -> Option<uuid::Uuid> {
+    let stripped = handle.trim().trim_start_matches('@');
+    let explicit_host = (!host.is_empty()).then_some(host);
+    if let Ok(Some(parsed)) =
+        atman_runtime::remote_host::parse_remote_watch_handle(stripped, explicit_host, None, None)
+    {
+        return Some(match parsed.target {
+            atman_runtime::remote_host::RemoteWatchTargetSpec::Flow { session_id, .. }
+            | atman_runtime::remote_host::RemoteWatchTargetSpec::Terminal { session_id, .. } => {
+                session_id
+            }
+        });
+    }
+    data.pointer("/source/flow/session_id")
+        .and_then(Value::as_str)
+        .and_then(|raw| uuid::Uuid::parse_str(raw).ok())
+}
+
+fn native_watcher_card(data: &Value, accepted: String) -> Option<Card> {
+    const MAX_MATCH_LINES: usize = 12;
+    const MAX_MATCH_LINE_CHARS: usize = 240;
+
+    let content = data.get("content")?;
+    let kind = content.get("kind").and_then(Value::as_str).unwrap_or("");
+    let raw_handle = non_empty_field(content, &["handle", "target"]);
+    let raw_host = {
+        let explicit = one_line(non_empty_field(content, &["host"]))
+            .trim_start_matches('@')
+            .to_owned();
+        if !explicit.is_empty() {
+            explicit
+        } else {
+            raw_handle
+                .trim_start_matches('@')
+                .split_once(':')
+                .map(|(prefix, _)| one_line(prefix))
+                .unwrap_or_default()
+        }
+    };
+    let host_chip = if raw_host.is_empty() {
+        String::new()
+    } else {
+        format!("@{raw_host}")
+    };
+    let target = display_remote_target(&raw_host, raw_handle);
+    let handle_tail = short_remote_handle(raw_handle);
+    let session_id = extract_remote_session_id(data, &raw_host, raw_handle);
+    let pattern = one_line(non_empty_field(content, &["pattern"]));
+    let source_kind = one_line(non_empty_field(content, &["source_kind"]));
+
+    match kind {
+        "remote_final_answer" => Some(Card {
+            kind: DeliveryKind::Child,
+            label: joined(&["remote reply", &host_chip, &handle_tail]),
+            time: accepted,
+            body: content
+                .get("answer")
                 .and_then(Value::as_str)
-                .map(|h| format!("@{h}"))
-                .unwrap_or_default();
-            let handle_tail = content
-                .get("handle")
+                .unwrap_or("(empty reply)")
+                .to_owned(),
+            remote: Some(RemoteDeliveryMeta {
+                event: RemoteDeliveryEvent::FinalAnswer,
+                host: raw_host,
+                handle: raw_handle.to_owned(),
+                session_id,
+            }),
+        }),
+        "remote_interaction_waiting" => {
+            let hint = content
+                .get("hint")
                 .and_then(Value::as_str)
-                .and_then(|h| h.rsplit('/').next())
-                .map(|id| id.chars().take(8).collect::<String>())
+                .map(clean_text)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "Remote flow is waiting for approval or form input.".to_owned());
+            let approvals = content
+                .get("approvals")
+                .and_then(|v| v.as_array().map(|a| a.len() as u64).or_else(|| v.as_u64()))
+                .unwrap_or(0);
+            let waiting_forms = content
+                .get("waiting_forms")
+                .and_then(|v| v.as_array().map(|a| a.len() as u64).or_else(|| v.as_u64()))
+                .unwrap_or(0);
+            let compact_review = content
+                .get("compact_review")
+                .is_some_and(|v| !v.is_null());
+            let mut details = Vec::new();
+            if approvals > 0 {
+                details.push(format!(
+                    "{approvals} {}",
+                    if approvals == 1 { "approval" } else { "approvals" }
+                ));
+            }
+            if waiting_forms > 0 {
+                details.push(format!(
+                    "{waiting_forms} {}",
+                    if waiting_forms == 1 { "form" } else { "forms" }
+                ));
+            }
+            if compact_review {
+                details.push("compact review".to_owned());
+            }
+            if !target.is_empty() {
+                details.push(format!("target: {target}"));
+            }
+            let body = if details.is_empty() {
+                hint
+            } else {
+                format!("{hint}\n{}", details.join(" · "))
+            };
+            Some(Card {
+                kind: DeliveryKind::Watcher,
+                label: joined(&["remote waiting", &host_chip, &handle_tail]),
+                time: accepted,
+                body,
+                remote: Some(RemoteDeliveryMeta {
+                    event: RemoteDeliveryEvent::InteractionWaiting,
+                    host: raw_host,
+                    handle: raw_handle.to_owned(),
+                    session_id,
+                }),
+            })
+        }
+        "remote_watch_matched" => {
+            let merged_count = content
+                .get("merged_count")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let exit_code = content
+                .get("exit_code")
+                .and_then(Value::as_i64)
+                .and_then(|code| i32::try_from(code).ok());
+            let gap_detected = content
+                .get("gap_detected")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
+            let pattern_chip = if !pattern.is_empty() {
+                format!("/{}/", truncate_inline(&pattern, 28))
+            } else {
+                String::new()
+            };
+            let coalesced_chip = if merged_count > 1 {
+                format!("×{merged_count} coalesced")
+            } else {
+                String::new()
+            };
+            let exit_chip = exit_code
+                .map(|code| format!("exit {code}"))
                 .unwrap_or_default();
-            match kind {
-                "remote_final_answer" => Some(Card {
-                    kind: DeliveryKind::Child,
-                    label: joined(&["remote reply", &host, &handle_tail]),
-                    time: accepted,
-                    body: content
-                        .get("answer")
-                        .and_then(Value::as_str)
-                        .unwrap_or("(empty reply)")
-                        .to_owned(),
-                }),
-                "remote_interaction_waiting" => Some(Card {
-                    kind: DeliveryKind::Watcher,
-                    label: joined(&["remote waiting", &host, &handle_tail]),
-                    time: accepted,
-                    body: content
-                        .get("hint")
-                        .and_then(Value::as_str)
-                        .unwrap_or("Remote flow is waiting for approval or form input.")
-                        .to_owned(),
-                }),
-                _ => {
-                    let body = content
-                        .get("summary")
-                        .or_else(|| content.get("text"))
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                        .or_else(|| serde_json::to_string_pretty(content).ok())
-                        .unwrap_or_default();
-                    let label_kind = if kind.is_empty() {
-                        "event".to_owned()
+            let gap_chip = if gap_detected {
+                "⚠ gap detected"
+            } else {
+                ""
+            };
+            let label = joined(&[
+                "watch match",
+                &host_chip,
+                &source_kind,
+                &handle_tail,
+                &pattern_chip,
+                &coalesced_chip,
+                &exit_chip,
+                gap_chip,
+            ]);
+
+            let all_matches: Vec<String> = content
+                .get("matches")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .flat_map(|entry| clean_text(entry).lines().map(str::to_owned).collect::<Vec<_>>())
+                        .map(|line| line.trim_end().to_owned())
+                        .filter(|line| !line.trim().is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let mut body_lines: Vec<String> = Vec::new();
+            if all_matches.is_empty() {
+                if let Some(code) = exit_code {
+                    let kind_word = if source_kind.is_empty() {
+                        "target"
                     } else {
-                        kind.replace('_', " ")
+                        &source_kind
                     };
-                    Some(Card {
-                        kind: DeliveryKind::Watcher,
-                        label: joined(&["watch", &label_kind, &host]),
-                        time: accepted,
-                        body,
-                    })
+                    body_lines.push(format!("Remote {kind_word} exited with code {code}."));
+                } else {
+                    body_lines.push("Remote watch condition matched.".to_owned());
+                }
+            } else {
+                for line in all_matches.iter().take(MAX_MATCH_LINES) {
+                    if line.chars().count() > MAX_MATCH_LINE_CHARS {
+                        body_lines.push(format!(
+                            "{}…",
+                            line.chars().take(MAX_MATCH_LINE_CHARS).collect::<String>()
+                        ));
+                    } else {
+                        body_lines.push(line.clone());
+                    }
+                }
+                if all_matches.len() > MAX_MATCH_LINES {
+                    body_lines.push(format!(
+                        "… +{} more {}",
+                        all_matches.len() - MAX_MATCH_LINES,
+                        if all_matches.len() - MAX_MATCH_LINES == 1 {
+                            "match"
+                        } else {
+                            "matches"
+                        }
+                    ));
                 }
             }
+
+            let mut footer_lines: Vec<String> = Vec::new();
+            let target_part = if !target.is_empty() {
+                format!("target: {target}")
+            } else {
+                String::new()
+            };
+            let pattern_part = if !pattern.is_empty() {
+                format!("pattern: {pattern}")
+            } else {
+                String::new()
+            };
+            let meta_line = joined(&[&target_part, &pattern_part]);
+            if !meta_line.is_empty() {
+                footer_lines.push(meta_line);
+            }
+            if gap_detected {
+                footer_lines.push(
+                    "⚠ gap detected: viewport turned over or connection dropped between polls; intermediate output may have been missed.".to_owned(),
+                );
+            }
+
+            let body = if footer_lines.is_empty() {
+                body_lines.join("\n")
+            } else {
+                format!("{}\n\n{}", body_lines.join("\n"), footer_lines.join("\n"))
+            };
+
+            Some(Card {
+                kind: DeliveryKind::Watcher,
+                label,
+                time: accepted,
+                body,
+                remote: Some(RemoteDeliveryMeta {
+                    event: RemoteDeliveryEvent::WatchMatched {
+                        source_kind,
+                        merged_count,
+                        exit_code,
+                        gap_detected,
+                    },
+                    host: raw_host,
+                    handle: raw_handle.to_owned(),
+                    session_id,
+                }),
+            })
         }
-        _ => None,
+        "remote_watch_expired" => {
+            let label = joined(&["watch expired", &host_chip, &handle_tail]);
+            let mut lines = vec![if pattern.is_empty() {
+                "Watch expired before any matching event arrived.".to_owned()
+            } else {
+                format!("No match for {pattern} before the deadline.")
+            }];
+            if !target.is_empty() {
+                lines.push(format!("target: {target}"));
+            }
+            Some(Card {
+                kind: DeliveryKind::Watcher,
+                label,
+                time: accepted,
+                body: lines.join("\n"),
+                remote: Some(RemoteDeliveryMeta {
+                    event: RemoteDeliveryEvent::WatchExpired,
+                    host: raw_host,
+                    handle: raw_handle.to_owned(),
+                    session_id,
+                }),
+            })
+        }
+        "remote_watch_source_closed" => {
+            let target_raw = non_empty_field(content, &["target", "handle"]);
+            let closed_target = display_remote_target(&raw_host, target_raw);
+            let closed_tail = short_remote_handle(target_raw);
+            let reason = {
+                let raw = one_line(non_empty_field(content, &["reason"]));
+                if raw.is_empty() {
+                    "Remote watch target closed or became unavailable.".to_owned()
+                } else {
+                    raw
+                }
+            };
+            let label = joined(&["watch closed", &host_chip, &source_kind, &closed_tail]);
+            let target_part = if !closed_target.is_empty() {
+                format!("target: {closed_target}")
+            } else {
+                String::new()
+            };
+            let pattern_part = if !pattern.is_empty() {
+                format!("pattern: {pattern}")
+            } else {
+                String::new()
+            };
+            let meta = joined(&[&target_part, &pattern_part]);
+            let body = if meta.is_empty() {
+                reason.clone()
+            } else {
+                format!("{reason}\n{meta}")
+            };
+            let closed_session_id = extract_remote_session_id(data, &raw_host, target_raw);
+            Some(Card {
+                kind: DeliveryKind::Watcher,
+                label,
+                time: accepted,
+                body,
+                remote: Some(RemoteDeliveryMeta {
+                    event: RemoteDeliveryEvent::WatchSourceClosed { reason },
+                    host: raw_host,
+                    handle: target_raw.to_owned(),
+                    session_id: closed_session_id,
+                }),
+            })
+        }
+        _ => {
+            let body = content
+                .get("summary")
+                .or_else(|| content.get("text"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| serde_json::to_string_pretty(content).ok())
+                .unwrap_or_default();
+            let label_kind = if kind.is_empty() {
+                "event".to_owned()
+            } else {
+                kind.replace('_', " ")
+            };
+            Some(Card {
+                kind: DeliveryKind::Watcher,
+                label: joined(&["watch", &label_kind, &host_chip]),
+                time: accepted,
+                body,
+                remote: None,
+            })
+        }
     }
 }
 
@@ -474,6 +817,7 @@ fn legacy_watch(text: &str) -> Option<Card> {
         },
         time: String::new(),
         body: body.to_owned(),
+        remote: None,
     })
 }
 
@@ -506,6 +850,7 @@ fn legacy_child(text: &str) -> Option<Card> {
         label,
         time: String::new(),
         body,
+        remote: None,
     })
 }
 
@@ -568,6 +913,7 @@ pub(crate) mod tests {
             time,
             body,
             disclosure: Disclosure::Summary,
+            ..
         } = item
         else {
             panic!("expected a delivery card")
@@ -805,5 +1151,228 @@ pub(crate) mod tests {
         assert_eq!(kind, DeliveryKind::Child);
         assert!(label.contains("remote reply") && label.contains("@gpu-box"));
         assert_eq!(body, "All benchmarks green.");
+    }
+
+    #[test]
+    fn remote_mesh_watcher_deliveries_render_rich_cards_without_raw_json() {
+        let remote_sid = Uuid::now_v7();
+        let remote_iid = Uuid::now_v7();
+        let task_id = Uuid::now_v7();
+        let flow_handle = format!("gpu-box:{remote_sid}/{remote_iid}");
+        let term_handle = format!("gpu-box:{remote_sid}/{remote_iid}/term/{task_id}");
+
+        let make_watcher_env = |content: serde_json::Value| {
+            delivered(InboxPayload::Watcher {
+                subscription: Uuid::now_v7(),
+                source: FlowEventRef {
+                    flow: FlowRef {
+                        session_id: remote_sid.into(),
+                        instance_id: atman_rt::FlowInstanceId(remote_iid.into()),
+                    },
+                    sequence: 1,
+                    index: 0,
+                },
+                content,
+            })
+        };
+
+        // 1. Single flow match
+        let (origin, text) = make_watcher_env(serde_json::json!({
+            "kind": "remote_watch_matched",
+            "host": "gpu-box",
+            "handle": flow_handle,
+            "source_kind": "flow",
+            "pattern": "READY",
+            "merged_count": 1,
+            "matches": ["build READY on shard 0"],
+            "exit_code": null,
+            "gap_detected": false,
+            "fire_sequence": 1,
+        }));
+        let item = delivery_item(origin, &text);
+        let OutputItem::Delivery {
+            kind,
+            label,
+            body,
+            remote,
+            ..
+        } = item
+        else {
+            panic!("expected Delivery card");
+        };
+        assert_eq!(kind, DeliveryKind::Watcher);
+        assert!(label.starts_with("watch match · @gpu-box · flow"));
+        assert!(label.contains("/READY/"));
+        assert!(!label.contains("coalesced"));
+        assert!(!label.contains("gap detected"));
+        assert!(!label.contains("remote watch matched"));
+        assert!(body.contains("build READY on shard 0"));
+        assert!(body.contains(&format!("@{flow_handle}")));
+        assert!(!body.contains("\"fire_sequence\""));
+        assert!(!body.contains("{\n"));
+        let meta = remote.expect("structured remote metadata");
+        assert_eq!(meta.host, "gpu-box");
+        assert_eq!(meta.session_id, Some(remote_sid));
+        assert_eq!(
+            meta.event,
+            RemoteDeliveryEvent::WatchMatched {
+                source_kind: "flow".into(),
+                merged_count: 1,
+                exit_code: None,
+                gap_detected: false,
+            }
+        );
+
+        // 2. Coalesced terminal match with exit_code and gap_detected + control chars sanitized
+        let (origin, text) = make_watcher_env(serde_json::json!({
+            "kind": "remote_watch_matched",
+            "host": "gpu-box\n",
+            "handle": term_handle,
+            "source_kind": "terminal",
+            "pattern": "PANIC|OOM",
+            "merged_count": 4,
+            "matches": [
+                "PANIC: CUDA OOM on device 0\u{1b}[31m",
+                "fatal: worker exited"
+            ],
+            "exit_code": 42,
+            "gap_detected": true,
+            "fire_sequence": 3,
+        }));
+        let item = delivery_item(origin, &text);
+        let OutputItem::Delivery {
+            label,
+            body,
+            remote,
+            ..
+        } = item
+        else {
+            panic!("expected Delivery card");
+        };
+        assert!(!label.contains('\n'));
+        assert!(label.contains("@gpu-box"));
+        assert!(label.contains("terminal"));
+        assert!(label.contains("×4 coalesced"));
+        assert!(label.contains("exit 42"));
+        assert!(label.contains("gap detected"));
+        assert!(body.contains("PANIC: CUDA OOM on device 0"));
+        assert!(body.contains("fatal: worker exited"));
+        assert!(body.contains("gap detected"));
+        assert!(!body.contains("\u{1b}[31m"));
+        assert!(!body.contains("\"fire_sequence\""));
+        assert!(!body.contains("{\n"));
+        assert_eq!(
+            remote.unwrap().event,
+            RemoteDeliveryEvent::WatchMatched {
+                source_kind: "terminal".into(),
+                merged_count: 4,
+                exit_code: Some(42),
+                gap_detected: true,
+            }
+        );
+
+        // 3. remote_watch_expired
+        let (origin, text) = make_watcher_env(serde_json::json!({
+            "kind": "remote_watch_expired",
+            "host": "gpu-box",
+            "handle": term_handle,
+            "pattern": "DONE",
+        }));
+        let item = delivery_item(origin, &text);
+        let OutputItem::Delivery {
+            label,
+            body,
+            remote,
+            ..
+        } = item
+        else {
+            panic!("expected Delivery card");
+        };
+        assert!(label.starts_with("watch expired · @gpu-box"));
+        assert!(body.contains("No match for DONE before the deadline."));
+        assert!(body.contains(&format!("@{term_handle}")));
+        assert!(!body.contains("{\n"));
+        assert_eq!(remote.unwrap().event, RemoteDeliveryEvent::WatchExpired);
+
+        // 4. remote_watch_source_closed
+        let (origin, text) = make_watcher_env(serde_json::json!({
+            "kind": "remote_watch_source_closed",
+            "event": "remote_watch_source_closed",
+            "host": "gpu-box",
+            "handle": term_handle,
+            "target": term_handle,
+            "source_kind": "terminal",
+            "pattern": "PANIC",
+            "reason": "Terminal owner is unavailable",
+        }));
+        let item = delivery_item(origin, &text);
+        let OutputItem::Delivery {
+            label,
+            body,
+            remote,
+            ..
+        } = item
+        else {
+            panic!("expected Delivery card");
+        };
+        assert!(label.starts_with("watch closed · @gpu-box · terminal"));
+        assert!(body.contains("Terminal owner is unavailable"));
+        assert!(body.contains("pattern: PANIC"));
+        assert!(body.contains(&format!("@{term_handle}")));
+        assert!(!body.contains("\"source_kind\""));
+        assert!(!body.contains("{\n"));
+        assert_eq!(
+            remote.unwrap().event,
+            RemoteDeliveryEvent::WatchSourceClosed {
+                reason: "Terminal owner is unavailable".into(),
+            }
+        );
+
+        // 5. remote_interaction_waiting with real runtime JSON arrays (mesh_watch / reply_watch shape)
+        let (origin, text) = make_watcher_env(serde_json::json!({
+            "kind": "remote_interaction_waiting",
+            "host": "gpu-box",
+            "handle": flow_handle,
+            "approvals": [
+                {"id": "0194f2c1-0000-7000-8000-000000000011", "tool": "bash.spawn"},
+                {"id": "0194f2c1-0000-7000-8000-000000000012", "tool": "fs.write"}
+            ],
+            "waiting_forms": [
+                {"id": "0194f2c1-0000-7000-8000-000000000013", "title": "Confirm deploy"}
+            ],
+            "compact_review": null,
+            "hint": "Watched remote flow is paused waiting for operator approval or form input on that Host.",
+        }));
+        let item = delivery_item(origin, &text);
+        let OutputItem::Delivery {
+            label,
+            body,
+            remote,
+            ..
+        } = item
+        else {
+            panic!("expected Delivery card");
+        };
+        assert!(label.starts_with("remote waiting · @gpu-box"));
+        assert!(body.contains("operator approval"));
+        assert!(body.contains("2 approvals · 1 form"));
+        assert!(!body.contains("\"waiting_forms\""));
+        assert!(!body.contains("{\n"));
+        let meta = remote.unwrap();
+        assert_eq!(meta.event, RemoteDeliveryEvent::InteractionWaiting);
+        assert_eq!(meta.session_id, Some(remote_sid));
+
+        // 5b. Numeric fallback for approvals / waiting_forms remains supported too.
+        let (origin, text) = make_watcher_env(serde_json::json!({
+            "kind": "remote_interaction_waiting",
+            "host": "gpu-box",
+            "handle": flow_handle,
+            "approvals": 1,
+            "waiting_forms": 2,
+            "compact_review": {"id": "0194f2c1-0000-7000-8000-000000000014", "slice_count": 3},
+            "hint": "Waiting.",
+        }));
+        let (_, _, _, numeric_body) = parts(delivery_item(origin, &text));
+        assert!(numeric_body.contains("1 approval · 2 forms · compact review"));
     }
 }

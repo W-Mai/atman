@@ -39,6 +39,30 @@ pub enum DeliveryKind {
     Preview,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteDeliveryEvent {
+    FinalAnswer,
+    InteractionWaiting,
+    WatchMatched {
+        source_kind: String,
+        merged_count: u64,
+        exit_code: Option<i32>,
+        gap_detected: bool,
+    },
+    WatchExpired,
+    WatchSourceClosed {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteDeliveryMeta {
+    pub event: RemoteDeliveryEvent,
+    pub host: String,
+    pub handle: String,
+    pub session_id: Option<uuid::Uuid>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolCallStatus {
     Running,
@@ -601,6 +625,7 @@ pub enum OutputItem {
         time: String,
         body: String,
         disclosure: Disclosure,
+        remote: Option<RemoteDeliveryMeta>,
     },
     MermaidDiagram {
         source: String,

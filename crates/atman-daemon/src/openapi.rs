@@ -565,6 +565,7 @@ fn openapi_endpoint() {}
         atman_proto::directories::LinkTarget,
         atman_proto::directories::WatchDirectoryPosition,
         atman_proto::directories::WatcherDirectoryOwner,
+        atman_proto::directories::RemoteMeshWatcherMeta,
         atman_proto::directories::WatcherRow,
         atman_proto::directories::WatcherDefinition,
         atman_proto::directories::WatcherSource,

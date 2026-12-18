@@ -399,7 +399,7 @@ impl WatchDirectory {
     pub(super) fn total(&self) -> usize {
         match &self.scope {
             Scope::Selected(page) => page.total(),
-            Scope::Flow(snapshot) => snapshot.records.len(),
+            Scope::Flow(snapshot) => snapshot.records.len() + snapshot.remote_mesh.len(),
             Scope::RemoteFlow { page, .. } => page.records.len(),
             Scope::RemoteCatalog { page, .. } => page.owners.iter().map(|owner| owner.total).sum(),
             Scope::Catalog { page, .. } => page
@@ -409,7 +409,7 @@ impl WatchDirectory {
                     WatchCatalogEntry::Flow {
                         snapshot: Ok(snapshot),
                         ..
-                    } => snapshot.records.len(),
+                    } => snapshot.records.len() + snapshot.remote_mesh.len(),
                     _ => 0,
                 })
                 .sum(),
@@ -471,27 +471,60 @@ impl WatchDirectory {
             Scope::Flow(snapshot) => rows(&self.owner, snapshot, None),
             Scope::RemoteFlow { owner, page, .. } => page.records.iter().map(|row| {
                 let (kind, status, source, condition) = remote_summary(row);
+                let (title, detail) = if let Some(meta) = &row.remote_mesh {
+                    let mode = if row.definition.once { "Once" } else { "Continuous" };
+                    let fires = format_fires(meta.fires_count, meta.max_fires);
+                    let host = clean_host(&meta.host);
+                    let mut parts = vec![
+                        condition,
+                        format!("{} matched", row.matched),
+                        format!("{} pending", row.pending),
+                        format!("fires {fires}"),
+                        format!("cooldown {}", format_cooldown_ms(meta.cooldown_ms)),
+                        format!("from {source}"),
+                    ];
+                    if let Some(err) = meta
+                        .last_error
+                        .as_deref()
+                        .map(clean_single_line)
+                        .filter(|s| !s.is_empty())
+                    {
+                        parts.push(format!("error: {err}"));
+                    }
+                    (
+                        format!("{kind} · {status} · {mode} · @{host}"),
+                        parts.join(" · "),
+                    )
+                } else {
+                    (
+                        format!("{kind} · {status} · {}", if row.definition.once { "once" } else { "persistent" }),
+                        format!("{condition} · {} matched · {} pending · {} input committed · from {source}", row.matched, row.pending, row.input_committed),
+                    )
+                };
                 Row {
                     key: RowKey::RemoteWatcher { owner: owner.clone(), id: row.definition.id },
-                    title: format!("{kind} · {status} · {}", if row.definition.once { "once" } else { "persistent" }),
-                    detail: format!("{condition} · {} matched · {} pending · {} input committed · from {source}", row.matched, row.pending, row.input_committed),
+                    title,
+                    detail,
                     action: Action::None,
                 }
             }).collect(),
-            Scope::RemoteCatalog { owner, page, .. } => page.owners.iter().map(|row| {
-                let target = RemoteWatchOwner { host: owner.host.clone(), flow: row.owner.clone() };
-                Row {
-                    key: RowKey::RemoteWatchOwner(target.clone()),
-                    title: row.title.clone(),
-                    detail: format!("{} · {} active / {} subscriptions", owner.host.alias, row.active, row.total),
-                    action: Action::Load(target.request()),
-                }
-            }).chain(page.failures.iter().map(|reason| Row {
-                key: RowKey::RemoteWatchFailure { host: owner.host.clone(), reason: reason.clone() },
-                title: format!("{} · unavailable", owner.host.alias),
-                detail: reason.clone(),
-                action: Action::None,
-            })).collect(),
+            Scope::RemoteCatalog { owner, page, .. } => {
+                let host_alias = clean_single_line(&owner.host.alias);
+                page.owners.iter().map(|row| {
+                    let target = RemoteWatchOwner { host: owner.host.clone(), flow: row.owner.clone() };
+                    Row {
+                        key: RowKey::RemoteWatchOwner(target.clone()),
+                        title: clean_single_line(&row.title),
+                        detail: format!("{host_alias} · {} active / {} subscriptions", row.active, row.total),
+                        action: Action::Load(target.request()),
+                    }
+                }).chain(page.failures.iter().map(|reason| Row {
+                    key: RowKey::RemoteWatchFailure { host: owner.host.clone(), reason: reason.clone() },
+                    title: format!("{host_alias} · unavailable"),
+                    detail: clean_single_line(reason),
+                    action: Action::None,
+                })).collect()
+            }
             Scope::Catalog { page, .. } => page
                 .entries
                 .iter()
@@ -533,6 +566,109 @@ impl WatchDirectory {
     }
 }
 
+fn clean_single_line(raw: &str) -> String {
+    crate::history::summary::clean_text(raw)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn clean_host(raw: &str) -> String {
+    clean_single_line(raw).trim_start_matches('@').to_owned()
+}
+
+fn clean_target_handle(raw: &str) -> String {
+    let cleaned = clean_single_line(raw);
+    format!("@{}", cleaned.trim_start_matches('@'))
+}
+
+fn format_cooldown_ms(ms: u64) -> String {
+    if ms == 0 {
+        "0ms".into()
+    } else if ms < 1_000 {
+        format!("{ms}ms")
+    } else if ms < 60_000 {
+        if ms % 1_000 == 0 {
+            format!("{}s", ms / 1_000)
+        } else {
+            format!("{:.1}s", ms as f64 / 1_000.0)
+        }
+    } else {
+        let mins = ms / 60_000;
+        let secs = (ms % 60_000) / 1_000;
+        if secs == 0 {
+            format!("{mins}m")
+        } else {
+            format!("{mins}m {secs}s")
+        }
+    }
+}
+
+fn format_fires(fires_count: u64, max_fires: Option<u64>) -> String {
+    match max_fires {
+        Some(max) => format!("{fires_count} / {max}"),
+        None => fires_count.to_string(),
+    }
+}
+
+fn format_unix_ms_local(ms: u64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms as i64).map_or_else(
+        || ms.to_string(),
+        |dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S %:z")
+                .to_string()
+        },
+    )
+}
+
+fn mesh_summary(
+    mesh: &atman_runtime::remote_host::PersistedMeshWatcher,
+) -> (&'static str, &'static str, String, String) {
+    use atman_runtime::remote_host::{MeshFlowWatchEvent, MeshWatchTarget, MeshWatcherStatus};
+
+    let status = match mesh.status {
+        MeshWatcherStatus::Active => "Active",
+        MeshWatcherStatus::Matched => "Matched",
+        MeshWatcherStatus::Cancelled => "Cancelled",
+        MeshWatcherStatus::Expired => "Expired",
+        MeshWatcherStatus::Exited => "Exited",
+        MeshWatcherStatus::SourceClosed => "Source closed",
+    };
+    let target = clean_target_handle(&mesh.display_handle());
+    let clean_pattern = mesh
+        .pattern
+        .as_deref()
+        .map(clean_single_line)
+        .filter(|s| !s.is_empty());
+    match &mesh.target {
+        MeshWatchTarget::Flow { event, .. } => {
+            let condition = match event {
+                MeshFlowWatchEvent::FinalAnswer => match clean_pattern {
+                    Some(pat) => format!("Answer contains: {pat}"),
+                    None => "Final answers".into(),
+                },
+                MeshFlowWatchEvent::TurnCompleted { turn } => turn.map_or_else(
+                    || "Turn completed".into(),
+                    |turn| format!("Turn completed: {turn}"),
+                ),
+                MeshFlowWatchEvent::InstanceClosed => "Flow closed".into(),
+            };
+            ("Remote flow", status, target, condition)
+        }
+        MeshWatchTarget::Terminal { label, .. } => {
+            let clean_label = clean_single_line(label);
+            let condition = match (clean_pattern, clean_label.is_empty()) {
+                (Some(pat), false) => format!("{pat} ({clean_label})"),
+                (Some(pat), true) => pat,
+                (None, false) => format!("Terminal exit ({clean_label})"),
+                (None, true) => "Terminal exit".into(),
+            };
+            ("Remote terminal", status, target, condition)
+        }
+    }
+}
+
 fn remote_summary(row: &WatcherRow) -> (&'static str, &'static str, String, String) {
     let status = match row.status {
         WatcherStatus::Active => "Active",
@@ -544,11 +680,50 @@ fn remote_summary(row: &WatcherRow) -> (&'static str, &'static str, String, Stri
         WatcherStatus::SourceLost => "Source lost",
         WatcherStatus::HistoryGap => "History gap",
     };
+    if let Some(meta) = &row.remote_mesh {
+        let kind = if meta.target_kind == "terminal" {
+            "Remote terminal"
+        } else {
+            "Remote flow"
+        };
+        let target = clean_target_handle(&meta.target);
+        let clean_event = meta
+            .event
+            .as_deref()
+            .map(clean_single_line)
+            .filter(|s| !s.is_empty());
+        let raw_pattern = match &row.definition.source {
+            WatcherSource::Process { pattern, .. } => {
+                let cleaned = clean_single_line(pattern);
+                (!cleaned.is_empty()).then_some(cleaned)
+            }
+            _ => None,
+        };
+        let condition = if meta.target_kind == "flow" {
+            let explicit_pattern = raw_pattern
+                .filter(|p| clean_event.as_deref() != Some(p.as_str()));
+            match clean_event.as_deref() {
+                Some("final_answer") => match explicit_pattern {
+                    Some(pat) => format!("Answer contains: {pat}"),
+                    None => "Final answers".into(),
+                },
+                Some("turn_completed") => "Turn completed".into(),
+                Some("instance_closed") => "Flow closed".into(),
+                Some(other) => other.replace('_', " "),
+                None => explicit_pattern.unwrap_or_else(|| "Remote flow".into()),
+            }
+        } else {
+            raw_pattern.unwrap_or_else(|| "Terminal exit".into())
+        };
+        return (kind, status, target, condition);
+    }
     match &row.definition.source {
         WatcherSource::Flow { source, filter } => {
             let description = match filter {
                 WatchEventRule::FinalAnswers => "Final answers".into(),
-                WatchEventRule::AnswerContains { text } => format!("Answer contains: {text}"),
+                WatchEventRule::AnswerContains { text } => {
+                    format!("Answer contains: {}", clean_single_line(text))
+                }
                 WatchEventRule::AnswersExceptTurn { turn } => {
                     format!("Final answers except turn {turn}")
                 }
@@ -565,27 +740,92 @@ fn remote_summary(row: &WatcherRow) -> (&'static str, &'static str, String, Stri
                 description,
             )
         }
-        WatcherSource::Process { source, pattern } => {
-            ("Process", status, source.handle.clone(), pattern.clone())
-        }
+        WatcherSource::Process { source, pattern } => (
+            "Process",
+            status,
+            clean_single_line(&source.handle),
+            clean_single_line(pattern),
+        ),
     }
 }
 
 fn rows(owner: &FlowRef, snapshot: &WatchCatalogSnapshot, session_title: Option<&str>) -> Vec<Row> {
-    snapshot.records.iter().map(|record| {
+    let prefix = session_title
+        .map(|title| format!("{title} / {} · ", snapshot.title))
+        .unwrap_or_default();
+    let mut out: Vec<Row> = snapshot
+        .records
+        .iter()
+        .map(|record| {
             let (kind, status, once, condition) = summary(record);
             let p = &record.progress;
             let source = match &record.registration {
-                WatchRegistration::Flow(record) => format!("{}/{}", record.subscription.source.session_id, record.subscription.source.instance_id),
+                WatchRegistration::Flow(record) => format!(
+                    "{}/{}",
+                    record.subscription.source.session_id, record.subscription.source.instance_id
+                ),
                 WatchRegistration::Process(record) => record.watch.source.handle().into(),
             };
             Row {
-                key: RowKey::Watcher { owner: owner.clone(), id: record.registration.id() },
-                title: format!("{}{kind} · {status} · {}", session_title.map(|title| format!("{title} / {} · ", snapshot.title)).unwrap_or_default(), if once { "once" } else { "persistent" }),
-                detail: format!("{condition} · {} matched · {} pending · {} input committed · {} cancelled · from {source} · to {}/{} · {}", p.matched, p.pending, p.input_committed, p.cancelled, owner.session_id, owner.instance_id, record.registration.id()),
+                key: RowKey::Watcher {
+                    owner: owner.clone(),
+                    id: record.registration.id(),
+                },
+                title: format!(
+                    "{prefix}{kind} · {status} · {}",
+                    if once { "once" } else { "persistent" }
+                ),
+                detail: format!(
+                    "{condition} · {} matched · {} pending · {} input committed · {} cancelled · from {source} · to {}/{} · {}",
+                    p.matched,
+                    p.pending,
+                    p.input_committed,
+                    p.cancelled,
+                    owner.session_id,
+                    owner.instance_id,
+                    record.registration.id()
+                ),
                 action: Action::None,
             }
-        }).collect()
+        })
+        .collect();
+    out.extend(snapshot.remote_mesh.iter().map(|mesh| {
+        let (kind, status, target, condition) = mesh_summary(mesh);
+        let mode = if mesh.once { "Once" } else { "Continuous" };
+        let fires = format_fires(mesh.fires_count, mesh.max_fires);
+        let mut detail_parts = vec![
+            condition,
+            format!("{} matched", mesh.matched_total),
+            format!("{} pending", mesh.pending_coalesced_count()),
+            format!("fires {fires}"),
+            format!("cooldown {}", format_cooldown_ms(mesh.cooldown_ms)),
+            format!("from {target}"),
+            format!("to {}/{}", owner.session_id, owner.instance_id),
+            mesh.watch_id.to_string(),
+        ];
+        if let Some(last_match) = mesh.last_matched_at_unix_ms {
+            detail_parts.push(format!("last match {}", format_unix_ms_local(last_match)));
+        }
+        if let Some(err) = mesh
+            .last_error
+            .as_deref()
+            .map(clean_single_line)
+            .filter(|s| !s.is_empty())
+        {
+            detail_parts.push(format!("error: {err}"));
+        }
+        let host = clean_host(&mesh.entry.alias);
+        Row {
+            key: RowKey::Watcher {
+                owner: owner.clone(),
+                id: mesh.watch_id,
+            },
+            title: format!("{prefix}{kind} · {status} · {mode} · @{host}"),
+            detail: detail_parts.join(" · "),
+            action: Action::None,
+        }
+    }));
+    out
 }
 
 pub(crate) fn summary(record: &WatchRecord) -> (&'static str, String, bool, String) {
@@ -769,14 +1009,22 @@ impl Details {
             self.remote_record(frame, area, owner, row, pending, error);
             return;
         }
-        let Some(owner) = &self.owner else {
+        let Some(owner) = self.owner.clone() else {
             self.id = None;
             return;
         };
-        let Some(snapshot) = directory.snapshot(owner) else {
+        let Some(snapshot) = directory.snapshot(&owner) else {
             self.id = None;
             return;
         };
+        if let Some(mesh) = snapshot
+            .remote_mesh
+            .iter()
+            .find(|mesh| Some(mesh.watch_id) == self.id)
+        {
+            self.local_remote_mesh_record(frame, area, &owner, mesh, pending, error);
+            return;
+        }
         let Some(record) = snapshot
             .records
             .iter()
@@ -912,6 +1160,113 @@ impl Details {
         self.paint(frame, area, text);
     }
 
+    fn local_remote_mesh_record(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        owner: &FlowRef,
+        mesh: &atman_runtime::remote_host::PersistedMeshWatcher,
+        pending: bool,
+        error: Option<&str>,
+    ) {
+        use atman_runtime::remote_host::{MeshFlowWatchEvent, MeshWatchTarget};
+
+        self.targets
+            .push(("Recipient", Action::Focus(owner.clone().into())));
+        if mesh.status.is_active() {
+            self.targets.push((
+                "Cancel Del",
+                if pending {
+                    Action::None
+                } else {
+                    Action::CancelWatcher {
+                        owner: owner.clone(),
+                        id: mesh.watch_id,
+                    }
+                },
+            ));
+        }
+        let (kind, status, target, condition) = mesh_summary(mesh);
+        let mode = if mesh.once { "Once" } else { "Continuous" };
+        let host = clean_host(&mesh.entry.alias);
+        let mut text = vec![
+            format!("{kind} · {status} · {mode}"),
+            String::new(),
+            format!("Subscription: {}", mesh.watch_id),
+            format!("Recipient: {}/{}", owner.session_id, owner.instance_id),
+            format!("Host: @{host}"),
+            format!("Target: {target}"),
+            format!("Condition: {condition}"),
+        ];
+        match &mesh.target {
+            MeshWatchTarget::Flow { event, .. } => {
+                let event_label = match event {
+                    MeshFlowWatchEvent::FinalAnswer => "final_answer",
+                    MeshFlowWatchEvent::TurnCompleted { .. } => "turn_completed",
+                    MeshFlowWatchEvent::InstanceClosed => "instance_closed",
+                };
+                text.push(format!("Event: {event_label}"));
+            }
+            MeshWatchTarget::Terminal { label, .. } => {
+                let clean_label = clean_single_line(label);
+                if !clean_label.is_empty() {
+                    text.push(format!("Terminal: {clean_label}"));
+                }
+            }
+        }
+        if let Some(pattern) = mesh
+            .pattern
+            .as_deref()
+            .map(clean_single_line)
+            .filter(|s| !s.is_empty())
+        {
+            text.push(format!("Pattern: {pattern}"));
+        }
+        text.extend([
+            format!("Registered: {}", format_unix_ms_local(mesh.registered_at_unix_ms)),
+            format!(
+                "Expires: {}",
+                mesh.expires_at_unix_ms
+                    .map_or_else(|| "No deadline".into(), format_unix_ms_local)
+            ),
+            format!("Cooldown: {}", format_cooldown_ms(mesh.cooldown_ms)),
+            String::new(),
+            format!("Matches: {}", mesh.matched_total),
+            format!("Fires: {}", format_fires(mesh.fires_count, mesh.max_fires)),
+            format!(
+                "Pending: {}{}",
+                mesh.pending_coalesced_count(),
+                if mesh.pending_coalesced_gap_detected() {
+                    " (gap detected)"
+                } else {
+                    ""
+                }
+            ),
+        ]);
+        if let Some(last_match) = mesh.last_matched_at_unix_ms {
+            text.push(format!("Last match: {}", format_unix_ms_local(last_match)));
+        }
+        if let Some(last_error) = mesh
+            .last_error
+            .as_deref()
+            .map(clean_single_line)
+            .filter(|s| !s.is_empty())
+        {
+            text.push(format!("Last error: {last_error}"));
+        }
+        text.push(String::new());
+        text.push(
+            "Remote mesh watchers are read-only in WatchHub; cancel and re-register to change settings."
+                .into(),
+        );
+        if let Some(error) = error.map(clean_single_line).filter(|s| !s.is_empty()) {
+            text.insert(0, format!("Failed: {error}"));
+        } else if pending {
+            text.insert(0, "Waiting for host acknowledgement…".into());
+        }
+        self.paint(frame, area, text);
+    }
+
     fn remote_record(
         &mut self,
         frame: &mut Frame,
@@ -922,40 +1277,106 @@ impl Details {
         error: Option<&str>,
     ) {
         let (kind, status, source, condition) = remote_summary(row);
-        let mut text = vec![
-            format!("{} · {kind} · {status}", owner.host.alias),
-            format!("Subscription: {}", row.definition.id),
-            format!(
-                "Recipient: {}/{}",
-                owner.flow.session_id.0, owner.flow.instance_id
-            ),
-            format!("Source: {source}"),
-            format!("Condition: {condition}"),
-            format!("Registered: {}", row.registered_at),
-            format!(
-                "Expires: {}",
-                row.definition
-                    .expires_at
-                    .as_deref()
-                    .unwrap_or("No deadline")
-            ),
-            String::new(),
-            format!("Matches: {}", row.matched),
-            format!("Pending: {}", row.pending),
-            format!("Input committed: {}", row.input_committed),
-            format!("Cancelled: {}", row.cancelled),
-        ];
-        if let Some(last) = &row.last_event {
+        let owner_alias = clean_single_line(&owner.host.alias);
+        let registered = clean_single_line(&row.registered_at);
+        let expires = row
+            .definition
+            .expires_at
+            .as_deref()
+            .map(clean_single_line)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "No deadline".into());
+        let mut text = if let Some(meta) = &row.remote_mesh {
+            let mode = if row.definition.once {
+                "Once"
+            } else {
+                "Continuous"
+            };
+            let host = clean_host(&meta.host);
+            let mut lines = vec![
+                format!("{owner_alias} · {kind} · {status} · {mode}"),
+                format!("Subscription: {}", row.definition.id),
+                format!(
+                    "Recipient: {}/{}",
+                    owner.flow.session_id.0, owner.flow.instance_id
+                ),
+                format!("Host: @{host}"),
+                format!("Source: {source}"),
+                format!("Condition: {condition}"),
+            ];
+            if let Some(event) = meta
+                .event
+                .as_deref()
+                .map(clean_single_line)
+                .filter(|s| !s.is_empty())
+            {
+                lines.push(format!("Event: {event}"));
+            }
+            lines.extend([
+                format!("Registered: {registered}"),
+                format!("Expires: {expires}"),
+                format!("Cooldown: {}", format_cooldown_ms(meta.cooldown_ms)),
+                String::new(),
+                format!("Matches: {}", row.matched),
+                format!("Fires: {}", format_fires(meta.fires_count, meta.max_fires)),
+                format!("Pending: {}", row.pending),
+                format!("Input committed: {}", row.input_committed),
+                format!("Cancelled: {}", row.cancelled),
+            ]);
+            if let Some(last_match) = meta
+                .last_matched_at
+                .as_deref()
+                .map(clean_single_line)
+                .filter(|s| !s.is_empty())
+            {
+                lines.push(format!("Last match: {last_match}"));
+            }
+            if let Some(last_error) = meta
+                .last_error
+                .as_deref()
+                .map(clean_single_line)
+                .filter(|s| !s.is_empty())
+            {
+                lines.push(format!("Last error: {last_error}"));
+            }
+            lines
+        } else {
+            vec![
+                format!("{owner_alias} · {kind} · {status}"),
+                format!("Subscription: {}", row.definition.id),
+                format!(
+                    "Recipient: {}/{}",
+                    owner.flow.session_id.0, owner.flow.instance_id
+                ),
+                format!("Source: {source}"),
+                format!("Condition: {condition}"),
+                format!("Registered: {registered}"),
+                format!("Expires: {expires}"),
+                String::new(),
+                format!("Matches: {}", row.matched),
+                format!("Pending: {}", row.pending),
+                format!("Input committed: {}", row.input_committed),
+                format!("Cancelled: {}", row.cancelled),
+            ]
+        };
+        if let Some(last) = row
+            .last_event
+            .as_deref()
+            .map(clean_single_line)
+            .filter(|s| !s.is_empty())
+        {
             text.push(format!("Last notification: {last}"));
         }
-        if let Some(error) = error {
-            text.insert(0, error.into());
+        if let Some(error) = error.map(clean_single_line).filter(|s| !s.is_empty()) {
+            text.insert(0, error);
         } else if pending {
             text.insert(0, "Waiting for host acknowledgement…".into());
         }
         self.targets
             .push(("Recipient", Action::Focus(owner.address())));
-        if let WatcherSource::Flow { source, .. } = &row.definition.source {
+        if row.remote_mesh.is_none()
+            && let WatcherSource::Flow { source, .. } = &row.definition.source
+        {
             let source = RemoteWatchOwner {
                 host: owner.host.clone(),
                 flow: source.clone(),
@@ -964,17 +1385,19 @@ impl Details {
                 .push(("Source", Action::Focus(source.address())));
         }
         if row.status == WatcherStatus::Active {
-            self.targets.push((
-                "Edit E",
-                if pending {
-                    Action::None
-                } else {
-                    Action::EditRemoteWatcher {
-                        owner: owner.clone(),
-                        expected: row.definition.clone(),
-                    }
-                },
-            ));
+            if row.remote_mesh.is_none() {
+                self.targets.push((
+                    "Edit E",
+                    if pending {
+                        Action::None
+                    } else {
+                        Action::EditRemoteWatcher {
+                            owner: owner.clone(),
+                            expected: row.definition.clone(),
+                        }
+                    },
+                ));
+            }
             self.targets.push((
                 "Cancel Del",
                 if pending {
@@ -1111,11 +1534,12 @@ impl Details {
                     } else {
                         "↑↓ scroll · Tab · Enter select · E edit · Del cancel"
                     }
-                } else if self
-                    .targets
-                    .iter()
-                    .any(|(_, action)| matches!(action, Action::CancelRemoteWatcher { .. }))
-                {
+                } else if self.targets.iter().any(|(_, action)| {
+                    matches!(
+                        action,
+                        Action::CancelWatcher { .. } | Action::CancelRemoteWatcher { .. }
+                    )
+                }) {
                     "↑↓ scroll · Tab target · Enter select · Del cancel"
                 } else {
                     if width < 60 {
@@ -1192,6 +1616,7 @@ mod tests {
                     ..Default::default()
                 },
             }],
+            remote_mesh: Vec::new(),
         };
         let next = FlowCatalogCursor {
             session_id: second.session_id.0,
@@ -1427,6 +1852,7 @@ mod tests {
                     cursor: receipt.clone(),
                     trailing_bytes: 0,
                     records: records.clone(),
+                    remote_mesh: Vec::new(),
                 },
             )))
         };
@@ -1572,5 +1998,372 @@ mod tests {
                     .all(|record| record.progress.pending == 1)
             );
         }
+    }
+
+    fn buffer_text(terminal: &Terminal<TestBackend>) -> String {
+        let buf = terminal.backend().buffer();
+        (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn local_and_remote_mesh_watchers_render_cleanly_are_cancelable_and_disable_edit() {
+        use atman_proto::directories::{
+            FlowWatchersPage, RemoteMeshWatcherMeta, WatcherDefinition, WatcherProcess,
+            WatcherProcessKind, WatcherRow, WatcherSource, WatcherStatus,
+        };
+        use atman_proto::SessionId;
+        use atman_proto::flows::FlowAddress;
+        use atman_runtime::remote_host::{
+            MeshWatchTarget, MeshWatcherStatus, PersistedMeshWatcher,
+        };
+
+        let owner = FlowRef {
+            session_id: Uuid::now_v7().into(),
+            instance_id: FlowInstanceId::now(),
+        };
+        let remote_sid = Uuid::now_v7();
+        let remote_iid = Uuid::now_v7();
+        let task_id = Uuid::now_v7();
+        let watch_id = Uuid::now_v7();
+        let receipt = CommitReceipt {
+            journal_id: Uuid::now_v7(),
+            sequence: 5,
+            digest: "test".into(),
+        };
+        let mesh: PersistedMeshWatcher = serde_json::from_value(serde_json::json!({
+            "watch_id": watch_id,
+            "local_session_id": owner.session_id.0,
+            "local_instance_id": owner.instance_id.0.0,
+            "entry": {
+                "alias": "gpu-box",
+                "endpoint": "ssh://gpu-box.example",
+            },
+            "target": MeshWatchTarget::Terminal {
+                session_id: remote_sid,
+                instance_id: remote_iid,
+                task_id,
+                label: "train-loop".into(),
+            },
+            "pattern": "PANIC",
+            "once": false,
+            "cooldown_ms": 10_000,
+            "max_fires": 5,
+            "status": MeshWatcherStatus::Active,
+            "registered_at_unix_ms": 1_766_000_000_000u64,
+            "expires_at_unix_ms": null,
+            "fires_count": 2,
+            "matched_total": 7,
+            "last_matched_at_unix_ms": 1_766_000_060_000u64,
+            "last_error": "transient tunnel retry",
+            "pending_coalesced": {
+                "merged_count": 3,
+                "samples": ["PANIC: OOM"],
+                "exit_code": null,
+                "gap_detected": true,
+            },
+        }))
+        .expect("persisted mesh watcher");
+
+        // 1. Local Flow WatchHub view with remote_mesh watcher.
+        let local_dir = WatchDirectory::flow(
+            owner.clone(),
+            WatchCatalogSnapshot {
+                title: "Observer".into(),
+                cursor: receipt,
+                trailing_bytes: 0,
+                records: Vec::new(),
+                remote_mesh: vec![mesh],
+            },
+        );
+        assert_eq!(local_dir.total(), 1);
+        let local_rows = local_dir.rows();
+        assert_eq!(local_rows.len(), 1);
+        assert!(local_rows[0].title.contains("Remote terminal"));
+        assert!(local_rows[0].title.contains("Active"));
+        assert!(local_rows[0].title.contains("Continuous"));
+        assert!(local_rows[0].title.contains("@gpu-box"));
+        assert!(local_rows[0].detail.contains("PANIC"));
+        assert!(local_rows[0].detail.contains("7 matched"));
+        assert!(local_rows[0].detail.contains("3 pending"));
+        assert!(local_rows[0].detail.contains("fires 2 / 5"));
+        assert!(local_rows[0].detail.contains("cooldown 10s"));
+
+        let mut terminal = Terminal::new(TestBackend::new(110, 40)).unwrap();
+        let mut details = Details::default();
+        details.open(owner.clone(), watch_id);
+        terminal
+            .draw(|frame| details.render(frame, frame.area(), &local_dir, false, None))
+            .unwrap();
+        let local_detail_text = buffer_text(&terminal);
+        assert!(local_detail_text.contains("Remote terminal"));
+        assert!(local_detail_text.contains("Host: @gpu-box"));
+        assert!(local_detail_text.contains("Cooldown: 10s"));
+        assert!(local_detail_text.contains("Fires: 2 / 5"));
+        assert!(local_detail_text.contains("Matches: 7"));
+        assert!(local_detail_text.contains("Pending: 3 (gap detected)"));
+        assert!(local_detail_text.contains("Last error: transient tunnel retry"));
+        assert!(!local_detail_text.contains("Edit E"));
+        assert!(local_detail_text.contains("Cancel Del"));
+        assert!(
+            matches!(details.key(KeyAction::Char('e')), Action::None),
+            "E key must be ignored on local remote_mesh watchers"
+        );
+        assert!(
+            matches!(details.key(KeyAction::Delete), Action::CancelWatcher { owner: target, id } if target == owner && id == watch_id),
+            "Del key must cancel local remote_mesh watcher"
+        );
+
+        // 2. Remote Flow WatchHub view with WatcherRow.remote_mesh: Some(meta)
+        // (even though wire definition.source uses WatcherProcessKind::Bash for flow mesh watchers).
+        let remote_owner = RemoteWatchOwner {
+            host: RemoteHost {
+                alias: "hub-box".into(),
+                profile: Uuid::now_v7(),
+            },
+            flow: FlowAddress {
+                session_id: SessionId(owner.session_id.0),
+                instance_id: owner.instance_id.0.0,
+            },
+        };
+        let remote_mesh_row = WatcherRow {
+            definition: WatcherDefinition {
+                id: watch_id,
+                once: false,
+                expires_at: None,
+                source: WatcherSource::Process {
+                    source: WatcherProcess {
+                        kind: WatcherProcessKind::Bash,
+                        handle: format!("gpu-box:{remote_sid}/{remote_iid}"),
+                        incarnation: remote_iid,
+                    },
+                    pattern: "READY".into(),
+                },
+            },
+            status: WatcherStatus::Active,
+            registered_at: "2026-12-18T10:00:00Z".into(),
+            matched: 4,
+            pending: 1,
+            input_committed: 2,
+            cancelled: 0,
+            last_event: Some("matched (2026-12-18T10:05:00Z)".into()),
+            remote_mesh: Some(RemoteMeshWatcherMeta {
+                host: "gpu-box".into(),
+                target_kind: "flow".into(),
+                target: format!("@gpu-box:{remote_sid}/{remote_iid}"),
+                event: Some("final_answer".into()),
+                cooldown_ms: 10_000,
+                max_fires: Some(10),
+                fires_count: 2,
+                last_matched_at: Some("2026-12-18T10:05:00Z".into()),
+                last_error: Some("reconnecting".into()),
+            }),
+        };
+        let remote_dir = WatchDirectory::remote_flow(
+            remote_owner.clone(),
+            None,
+            FlowWatchersPage {
+                flow: remote_owner.flow.clone(),
+                next: None,
+                title: "Remote Observer".into(),
+                records: vec![remote_mesh_row],
+                processes: Vec::new(),
+            },
+        );
+        let remote_rows = remote_dir.rows();
+        assert_eq!(remote_rows.len(), 1);
+        assert!(remote_rows[0].title.contains("Remote flow"));
+        assert!(remote_rows[0].title.contains("@gpu-box"));
+        assert!(!remote_rows[0].title.contains("Bash"));
+        assert!(!remote_rows[0].detail.contains("Bash"));
+
+        let mut remote_details = Details::default();
+        remote_details.open_remote(remote_owner.clone(), watch_id);
+        terminal
+            .draw(|frame| remote_details.render(frame, frame.area(), &remote_dir, false, None))
+            .unwrap();
+        let remote_detail_text = buffer_text(&terminal);
+        assert!(remote_detail_text.contains("Remote flow"));
+        assert!(!remote_detail_text.contains("Bash"));
+        assert!(remote_detail_text.contains("Host: @gpu-box"));
+        assert!(remote_detail_text.contains("Cooldown: 10s"));
+        assert!(remote_detail_text.contains("Fires: 2 / 10"));
+        assert!(remote_detail_text.contains("Last match: 2026-12-18T10:05:00Z"));
+        assert!(remote_detail_text.contains("Last error: reconnecting"));
+        assert!(!remote_detail_text.contains("Edit E"));
+        assert!(remote_detail_text.contains("Cancel Del"));
+        assert!(
+            matches!(remote_details.key(KeyAction::Char('e')), Action::None),
+            "E key must be ignored on remote WatcherRow.remote_mesh"
+        );
+        assert!(
+            matches!(remote_details.key(KeyAction::Delete), Action::CancelRemoteWatcher { owner: target, id } if target == remote_owner && id == watch_id),
+            "Del key must cancel remote WatcherRow.remote_mesh"
+        );
+    }
+
+    #[test]
+    fn watch_hub_sanitizes_ansi_and_newlines_and_labels_patternless_terminal_exit() {
+        use atman_proto::SessionId;
+        use atman_proto::directories::{
+            FlowWatchersPage, RemoteMeshWatcherMeta, WatcherDefinition, WatcherProcess,
+            WatcherProcessKind, WatcherRow, WatcherSource, WatcherStatus,
+        };
+        use atman_proto::flows::FlowAddress;
+        use atman_runtime::remote_host::{
+            MeshWatchTarget, MeshWatcherStatus, PersistedMeshWatcher,
+        };
+
+        let owner = FlowRef {
+            session_id: Uuid::now_v7().into(),
+            instance_id: FlowInstanceId::now(),
+        };
+        let remote_sid = Uuid::now_v7();
+        let remote_iid = Uuid::now_v7();
+        let task_id = Uuid::now_v7();
+        let watch_id = Uuid::now_v7();
+        let receipt = CommitReceipt {
+            journal_id: Uuid::now_v7(),
+            sequence: 1,
+            digest: "test".into(),
+        };
+        let dirty_mesh: PersistedMeshWatcher = serde_json::from_value(serde_json::json!({
+            "watch_id": watch_id,
+            "local_session_id": owner.session_id.0,
+            "local_instance_id": owner.instance_id.0.0,
+            "entry": {
+                "alias": "gpu\x1b[31m-box\ninjected",
+                "endpoint": "ssh://gpu-box.example",
+            },
+            "target": MeshWatchTarget::Terminal {
+                session_id: remote_sid,
+                instance_id: remote_iid,
+                task_id,
+                label: "train\t\x1b[32mloop\nline".into(),
+            },
+            "pattern": null,
+            "once": false,
+            "cooldown_ms": 1_000,
+            "max_fires": null,
+            "status": MeshWatcherStatus::Active,
+            "registered_at_unix_ms": 1_766_000_000_000u64,
+            "expires_at_unix_ms": null,
+            "fires_count": 0,
+            "matched_total": 0,
+            "last_error": "boom\x1b]0;evil\x07\nsecond\tline",
+        }))
+        .expect("dirty persisted mesh watcher");
+
+        let local_dir = WatchDirectory::flow(
+            owner.clone(),
+            WatchCatalogSnapshot {
+                title: "Observer".into(),
+                cursor: receipt,
+                trailing_bytes: 0,
+                records: Vec::new(),
+                remote_mesh: vec![dirty_mesh],
+            },
+        );
+        let local_rows = local_dir.rows();
+        assert_eq!(local_rows.len(), 1);
+        assert!(!local_rows[0].title.contains('\x1b'));
+        assert!(!local_rows[0].title.contains('\n'));
+        assert!(local_rows[0].title.contains("@gpu-box injected"));
+        assert!(!local_rows[0].detail.contains('\x1b'));
+        assert!(!local_rows[0].detail.contains('\n'));
+        assert!(local_rows[0].detail.contains("Terminal exit (train loop line)"));
+        assert!(!local_rows[0].detail.contains("Exit != 0"));
+        assert!(local_rows[0].detail.contains("error: boom second line"));
+
+        let mut terminal = Terminal::new(TestBackend::new(110, 40)).unwrap();
+        let mut local_details = Details::default();
+        local_details.open(owner.clone(), watch_id);
+        terminal
+            .draw(|frame| local_details.render(frame, frame.area(), &local_dir, false, None))
+            .unwrap();
+        let local_text = buffer_text(&terminal);
+        assert!(!local_text.contains('\x1b'));
+        assert!(local_text.contains("Host: @gpu-box injected"));
+        assert!(local_text.contains("Condition: Terminal exit (train loop line)"));
+        assert!(local_text.contains("Last error: boom second line"));
+
+        let remote_owner = RemoteWatchOwner {
+            host: RemoteHost {
+                alias: "hub\x1b[31m-box\n".into(),
+                profile: Uuid::now_v7(),
+            },
+            flow: FlowAddress {
+                session_id: SessionId(owner.session_id.0),
+                instance_id: owner.instance_id.0.0,
+            },
+        };
+        let dirty_remote_row = WatcherRow {
+            definition: WatcherDefinition {
+                id: watch_id,
+                once: false,
+                expires_at: None,
+                source: WatcherSource::Process {
+                    source: WatcherProcess {
+                        kind: WatcherProcessKind::Terminal,
+                        handle: "gpu-box:1/2/term/3".into(),
+                        incarnation: task_id,
+                    },
+                    pattern: "\x1b[31mPANIC\nNOW".into(),
+                },
+            },
+            status: WatcherStatus::Active,
+            registered_at: "2026-12-18T10:00:00Z".into(),
+            matched: 0,
+            pending: 0,
+            input_committed: 0,
+            cancelled: 0,
+            last_event: Some("err\x1b[31m\nnext".into()),
+            remote_mesh: Some(RemoteMeshWatcherMeta {
+                host: "gpu\x1b[33m-box\nspoof".into(),
+                target_kind: "terminal".into(),
+                target: "@gpu-box:1/2/term/3\n\x1b[31m".into(),
+                event: None,
+                cooldown_ms: 5_000,
+                max_fires: None,
+                fires_count: 0,
+                last_matched_at: None,
+                last_error: Some("bad\x1b[31m\nline".into()),
+            }),
+        };
+        let remote_dir = WatchDirectory::remote_flow(
+            remote_owner.clone(),
+            None,
+            FlowWatchersPage {
+                flow: remote_owner.flow.clone(),
+                next: None,
+                title: "Remote".into(),
+                records: vec![dirty_remote_row],
+                processes: Vec::new(),
+            },
+        );
+        let remote_rows = remote_dir.rows();
+        assert!(!remote_rows[0].title.contains('\x1b'));
+        assert!(!remote_rows[0].title.contains('\n'));
+        assert!(!remote_rows[0].detail.contains('\x1b'));
+        assert!(!remote_rows[0].detail.contains('\n'));
+        assert!(remote_rows[0].detail.contains("PANIC NOW"));
+        assert!(remote_rows[0].detail.contains("error: bad line"));
+
+        let mut remote_details = Details::default();
+        remote_details.open_remote(remote_owner, watch_id);
+        terminal
+            .draw(|frame| remote_details.render(frame, frame.area(), &remote_dir, false, None))
+            .unwrap();
+        let remote_text = buffer_text(&terminal);
+        assert!(!remote_text.contains('\x1b'));
+        assert!(remote_text.contains("Host: @gpu-box spoof"));
+        assert!(remote_text.contains("Last error: bad line"));
+        assert!(remote_text.contains("Last notification: err next"));
     }
 }

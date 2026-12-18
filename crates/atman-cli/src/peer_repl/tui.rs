@@ -600,11 +600,25 @@ impl Attachment {
                 });
             }
             TuiControl::CancelOwnWatcher { id } => {
-                let result = worker
-                    .unwatch(id, |_| Ok(()))
+                let cancelled_mesh = if let Some(session_dir) = worker.session_storage_dir() {
+                    atman_runtime::remote_host::cancel_remote_mesh_watcher_async(
+                        session_dir,
+                        worker.address().instance_id.0.0,
+                        id,
+                    )
                     .await
-                    .map(drop)
-                    .map_err(|error| error.to_string());
+                } else {
+                    false
+                };
+                let result = if cancelled_mesh {
+                    Ok(())
+                } else {
+                    worker
+                        .unwatch(id, |_| Ok(()))
+                        .await
+                        .map(drop)
+                        .map_err(|error| error.to_string())
+                };
                 let _ = replies.send(TuiCommand::TimerCancelResult { id, result });
             }
             TuiControl::CancelTimer { id } => {

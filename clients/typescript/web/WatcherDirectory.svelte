@@ -5,6 +5,15 @@
   import TimerList from "./TimerList.svelte";
   import WorkMark from "./WorkMark.svelte";
   import { useNames } from "./names.ts";
+  import {
+    canCancelWatcher,
+    canEditWatcher,
+    formatCooldownMs,
+    formatFires,
+    watcherKindBadge,
+    watcherPattern,
+    watcherSummaryTitle,
+  } from "./watcher-rows.ts";
   const names = useNames();
 
   let { flow, current, flowAt, cancelSupported, saveSupported, timersSupported, cancelTimerSupported, navigateTo }: {
@@ -152,12 +161,25 @@
   {#if saveSupported}<button type="button" disabled={!!cancelling} onclick={() => editor = {}}>New watcher</button>{/if}
   {#each visible as row (row.definition.id)}
     {@const watch = row.definition}
+    {@const mesh = row.remote_mesh ?? undefined}
     <details>
       <summary>
-        <span>{watch.source.kind === "flow" ? filterLabel(watch.source.filter) : watch.source.source.handle}</span>
+        {#if mesh}
+          <span class="kind-badge">{watcherKindBadge(row)}</span>
+          <span>{watcherSummaryTitle(row, filterLabel)}</span>
+        {:else}
+          <span>{watcherSummaryTitle(row, filterLabel)}</span>
+        {/if}
         <span class="muted">{row.status.replaceAll("_", " ")} · {watch.once ? "Once" : "Continuous"}</span>
       </summary>
-      {#if watch.source.kind === "flow"}
+      {#if mesh}
+        {@const pattern = watcherPattern(row)}
+        <p>Host <code>@{mesh.host}</code> · {watcherKindBadge(row)}{#if mesh.event} · Event <code>{mesh.event}</code>{/if}</p>
+        {#if pattern}<p>Pattern <code>{pattern}</code></p>{/if}
+        <p>Cooldown {formatCooldownMs(mesh.cooldown_ms)} · Fires {formatFires(mesh)} · {row.pending} pending</p>
+        {#if mesh.last_matched_at}<p>Last match <time datetime={mesh.last_matched_at}>{mesh.last_matched_at}</time></p>{/if}
+        {#if mesh.last_error}<p class="error-note">Last error: {mesh.last_error}</p>{/if}
+      {:else if watch.source.kind === "flow"}
         {@const address = watch.source.source}
         <p><button type="button" disabled={!!cancelling} onclick={() => navigateTo(address.session_id, address)}>Open source: {names.flowLabel(address)}</button></p>
       {:else}
@@ -166,10 +188,10 @@
       <p>Registered <time datetime={row.registered_at}>{row.registered_at}</time>{#if watch.expires_at} · Expires <time datetime={watch.expires_at}>{watch.expires_at}</time>{/if}</p>
       <p>{row.matched} matched · {row.pending} pending · {row.input_committed} committed inputs · {row.cancelled} cancelled inputs</p>
       {#if row.last_event}<p>Last event {row.last_event}</p>{/if}
-      {#if row.status === "active" && saveSupported}
+      {#if canEditWatcher(row, saveSupported) && !row.remote_mesh}
         <button type="button" disabled={!!cancelling} onclick={() => editor = { expected: watch }}>Edit watcher</button>
       {/if}
-      {#if row.status === "active" && cancelSupported}
+      {#if canCancelWatcher(row, cancelSupported)}
         {#if confirm === watch.id}
           <p>Cancel this watcher? Accepted deliveries will remain in the Inbox.</p>
           <button type="button" disabled={!!cancelling} onclick={() => cancel(row)}>{cancelling === watch.id ? "Cancelling…" : "Confirm cancellation"}</button>
@@ -196,6 +218,8 @@
   ul { margin: 0; padding: 0; list-style: none; }
   li, details { border-block-start: 1px solid var(--line); padding: .4lh 0; }
   li span, .muted { color: var(--muted); }
+  .kind-badge { color: var(--accent); font-size: var(--fs-xs); padding: 0 .5ch; border: 1px solid var(--line); }
+  .error-note { color: var(--danger); }
   summary { cursor: pointer; }
   summary span + span { margin-inline-start: 1ch; }
   p, summary, li { overflow-wrap: anywhere; }

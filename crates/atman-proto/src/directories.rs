@@ -126,6 +126,23 @@ pub struct FlowWatchersPage {
     pub processes: Vec<WatcherProcessChoice>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+pub struct RemoteMeshWatcherMeta {
+    pub host: String,
+    pub target_kind: String,
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<String>,
+    pub cooldown_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_fires: Option<u64>,
+    pub fires_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_matched_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
 pub struct WatcherRow {
     pub definition: WatcherDefinition,
@@ -136,6 +153,8 @@ pub struct WatcherRow {
     pub input_committed: usize,
     pub cancelled: usize,
     pub last_event: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_mesh: Option<RemoteMeshWatcherMeta>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]

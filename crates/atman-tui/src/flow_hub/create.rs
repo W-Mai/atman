@@ -843,6 +843,7 @@ mod tests {
                 }),
                 progress: WatchProgress::default(),
             }],
+            remote_mesh: Vec::new(),
         };
         for (width, height) in [(40, 24), (120, 45)] {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -1181,6 +1182,7 @@ mod tests {
                     cursor: receipt.clone(),
                     trailing_bytes: 0,
                     records: vec![],
+                    remote_mesh: Vec::new(),
                 },
             )))
         };

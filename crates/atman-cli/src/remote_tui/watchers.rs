@@ -24,6 +24,7 @@ pub(crate) async fn read_local(
     owner: FlowRef,
 ) -> Result<Box<FlowHubPage>> {
     let inspected = catalog.inspect_flow(&owner, |_| Ok(())).await?;
+    let remote_mesh = catalog.remote_mesh_watchers(&owner).await;
     Ok(Box::new(FlowHubPage::Watchers(WatchDirectory::flow(
         owner,
         WatchCatalogSnapshot {
@@ -34,6 +35,7 @@ pub(crate) async fn read_local(
                 .context("Flow journal has no creation")?,
             trailing_bytes: inspected.journal.trailing_bytes,
             records: inspected.watchers,
+            remote_mesh,
         },
     ))))
 }

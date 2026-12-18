@@ -247,7 +247,7 @@ impl FlowWorker {
     }
 
     /// Explicit waiting and model-boundary pickup commit the same inbox inputs into the shared context.
-    pub(crate) async fn wait_for_watchers(
+    pub async fn wait_for_watchers(
         &self,
         lease: atman_rt::TurnLease<AtmanUuid>,
         context: ToolCtx,
@@ -259,6 +259,7 @@ impl FlowWorker {
             ));
         }
         let mut changes = self.subscribe_commits();
+        let mut remote_mesh_changes = crate::remote_host::remote_mesh_watcher_change_signal();
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             if context.cancel.is_cancelled() {
@@ -268,6 +269,7 @@ impl FlowWorker {
                 ));
             }
             changes.borrow_and_update();
+            remote_mesh_changes.borrow_and_update();
             let compact_guard = tokio::select! {
                 biased;
                 _ = context.cancel.cancelled() => return Err(io::Error::new(io::ErrorKind::Interrupted, "watcher wait cancelled")),
@@ -307,6 +309,11 @@ impl FlowWorker {
                 _ = tokio::time::sleep_until(deadline) => return Ok(0),
                 result = changes.changed() => { result.map_err(io::Error::other)?; }
                 _ = input_scopes.changed() => {}
+                result = remote_mesh_changes.changed() => {
+                    if result.is_err() {
+                        std::future::pending::<()>().await;
+                    }
+                }
             }
         }
     }

@@ -414,6 +414,19 @@ impl Scopes {
         owner: atman_runtime::flow_store::FlowRef,
         id: Uuid,
     ) -> Result<()> {
+        if let Some(session_dir) = self
+            .host
+            .session_storage_dir(owner.session_id.0)
+            .or_else(|| self.catalog.session_storage_dir(owner.session_id.0))
+            && atman_runtime::remote_host::cancel_remote_mesh_watcher_async(
+                session_dir,
+                owner.instance_id.0.0,
+                id,
+            )
+            .await
+        {
+            return Ok(());
+        }
         // UI controls are authenticated operator requests; they never borrow a model turn lease.
         let worker = self.host.flow(&owner).await?;
         worker
@@ -498,6 +511,25 @@ impl Scopes {
         expected: atman_runtime::flow_store::watch_edit::WatchDefinition,
         replacement: atman_runtime::flow_store::watch_edit::WatchDefinition,
     ) -> Result<()> {
+        if let Some(session_dir) = self
+            .host
+            .session_storage_dir(owner.session_id.0)
+            .or_else(|| self.catalog.session_storage_dir(owner.session_id.0))
+        {
+            let is_remote_mesh = atman_runtime::remote_host::list_remote_mesh_watchers_async(
+                session_dir,
+                owner.instance_id.0.0,
+                false,
+            )
+            .await
+            .into_iter()
+            .any(|mesh| mesh.watch_id == expected.id());
+            if is_remote_mesh {
+                anyhow::bail!(
+                    "Remote mesh watchers cannot be edited in place; cancel and re-create instead."
+                );
+            }
+        }
         if let atman_runtime::flow_store::watch_edit::WatchDefinition::Flow(subscription) =
             &replacement
         {

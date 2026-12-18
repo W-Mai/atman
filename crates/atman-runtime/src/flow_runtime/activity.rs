@@ -39,22 +39,52 @@ pub struct ActivitySnapshot {
     /// Registrations only: progress counters need the full replay and stay at their defaults here.
     pub watchers: Option<Vec<WatchRecord>>,
     pub watchers_error: Option<String>,
+    pub remote_mesh_watchers: Vec<crate::remote_host::PersistedMeshWatcher>,
     pub error: Option<String>,
 }
 
-type Schedule = (Vec<TimerRecord>, Vec<WatchRecord>);
+type Schedule = (
+    Vec<TimerRecord>,
+    Vec<WatchRecord>,
+    Vec<crate::remote_host::PersistedMeshWatcher>,
+);
+
+/// Projected user-visible fields of a `PersistedMeshWatcher` for `ActivitySnapshot` change
+/// detection so volatile polling cursors (`seen_terminal_lines`, `last_terminal_revision`, etc.)
+/// do not trigger spurious snapshot churn.
+#[derive(Eq, PartialEq)]
+struct RemoteMeshWatcherKey {
+    watch_id: uuid::Uuid,
+    host: String,
+    target: crate::remote_host::MeshWatchTarget,
+    pattern: Option<String>,
+    once: bool,
+    cooldown_ms: u64,
+    max_fires: Option<u64>,
+    status: crate::remote_host::MeshWatcherStatus,
+    registered_at_unix_ms: u64,
+    expires_at_unix_ms: Option<u64>,
+    fires_count: u64,
+    matched_total: u64,
+    pending_coalesced: usize,
+    last_fired_unix_ms: Option<u64>,
+    last_matched_at_unix_ms: Option<u64>,
+    last_error: Option<String>,
+}
 
 impl ActivitySnapshot {
     fn install_schedule(&mut self, read: io::Result<Schedule>) -> bool {
         let before = (
             self.timers.clone(),
             self.watchers_key(),
+            self.remote_mesh_watchers_key(),
             self.timers_error.clone(),
         );
         match read {
-            Ok((timers, watchers)) => {
+            Ok((timers, watchers, remote_mesh_watchers)) => {
                 self.timers = Some(timers);
                 self.watchers = Some(watchers);
+                self.remote_mesh_watchers = remote_mesh_watchers;
                 self.timers_error = None;
                 self.watchers_error = None;
             }
@@ -68,6 +98,7 @@ impl ActivitySnapshot {
             != (
                 self.timers.clone(),
                 self.watchers_key(),
+                self.remote_mesh_watchers_key(),
                 self.timers_error.clone(),
             )
     }
@@ -77,10 +108,34 @@ impl ActivitySnapshot {
             .as_ref()
             .map(|rows| rows.iter().map(|row| row.registration.clone()).collect())
     }
+
+    fn remote_mesh_watchers_key(&self) -> Vec<RemoteMeshWatcherKey> {
+        self.remote_mesh_watchers
+            .iter()
+            .map(|row| RemoteMeshWatcherKey {
+                watch_id: row.watch_id,
+                host: row.entry.alias.clone(),
+                target: row.target.clone(),
+                pattern: row.pattern.clone(),
+                once: row.once,
+                cooldown_ms: row.cooldown_ms,
+                max_fires: row.max_fires,
+                status: row.status,
+                registered_at_unix_ms: row.registered_at_unix_ms,
+                expires_at_unix_ms: row.expires_at_unix_ms,
+                fires_count: row.fires_count,
+                matched_total: row.matched_total,
+                pending_coalesced: row.pending_coalesced_count(),
+                last_fired_unix_ms: row.last_fired_unix_ms,
+                last_matched_at_unix_ms: row.last_matched_at_unix_ms,
+                last_error: row.last_error.clone(),
+            })
+            .collect()
+    }
 }
 
 async fn read_schedule(worker: &FlowWorker) -> io::Result<Schedule> {
-    worker
+    let (timers, watchers) = worker
         .request(|store| {
             let timers = store.timers().cloned().collect();
             let watchers = store
@@ -101,7 +156,19 @@ async fn read_schedule(worker: &FlowWorker) -> io::Result<Schedule> {
                 .collect();
             Ok((timers, watchers))
         })
-        .await
+        .await?;
+    let remote_mesh = match worker.session_storage_dir() {
+        Some(session_dir) => {
+            crate::remote_host::list_remote_mesh_watchers_async(
+                session_dir,
+                worker.address.instance_id.0.0,
+                false,
+            )
+            .await
+        }
+        None => Vec::new(),
+    };
+    Ok((timers, watchers, remote_mesh))
 }
 
 /// Dropping a view releases its observer without stopping any execution owner.
@@ -268,12 +335,15 @@ impl FlowWorker {
             timers_error: None,
             watchers: None,
             watchers_error: None,
+            remote_mesh_watchers: Vec::new(),
             error: None,
         };
         // Subscribe before the first read so a commit during capture stays observable.
         let worker = self.clone();
         let mut commits = self.subscribe_commits();
         commits.borrow_and_update();
+        let mut remote_mesh_changes = crate::remote_host::remote_mesh_watcher_change_signal();
+        remote_mesh_changes.borrow_and_update();
         let (sender, snapshots) = watch::channel(snapshot.clone());
         let refresh = std::sync::Arc::new(tokio::sync::Notify::new());
         let refresh_requests = refresh.clone();
@@ -320,6 +390,10 @@ impl FlowWorker {
                         // Most commits are transcript writes; publish only when a timer or watcher row changed.
                         if !snapshot.install_schedule(read_schedule(&worker).await) { continue; }
                     }
+                    result = remote_mesh_changes.changed() => {
+                        if result.is_err() { break; }
+                        if !snapshot.install_schedule(read_schedule(&worker).await) { continue; }
+                    }
                     result = events.recv() => {
                         if matches!(result, Err(broadcast::error::RecvError::Closed)) { break; }
                         // A complete snapshot also repairs a lagged broadcast receiver.
@@ -341,5 +415,74 @@ impl FlowWorker {
             refresh,
             _task: AbortOnDropHandle::new(task),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_schedule_ignores_volatile_remote_mesh_cursor_churn() {
+        use crate::remote_host::{MeshWatchTarget, MeshWatcherStatus, PersistedMeshWatcher};
+
+        let make_mesh = |rev: &str, lines: &[&str], status: MeshWatcherStatus, matched: u64| {
+            serde_json::from_value::<PersistedMeshWatcher>(serde_json::json!({
+                "watch_id": "0194f2c1-0000-7000-8000-0000000000aa",
+                "local_session_id": "0194f2c1-0000-7000-8000-000000000001",
+                "local_instance_id": "0194f2c1-0000-7000-8000-000000000002",
+                "entry": {
+                    "alias": "gpu-box",
+                    "endpoint": "ssh://gpu-box.example",
+                },
+                "target": MeshWatchTarget::Terminal {
+                    session_id: uuid::Uuid::parse_str("0194f2c1-0000-7000-8000-000000000003").unwrap(),
+                    instance_id: uuid::Uuid::parse_str("0194f2c1-0000-7000-8000-000000000004").unwrap(),
+                    task_id: uuid::Uuid::parse_str("0194f2c1-0000-7000-8000-000000000005").unwrap(),
+                    label: "train".into(),
+                },
+                "pattern": null,
+                "once": false,
+                "cooldown_ms": 10_000,
+                "max_fires": null,
+                "status": status,
+                "registered_at_unix_ms": 1_766_000_000_000u64,
+                "expires_at_unix_ms": null,
+                "fires_count": 0,
+                "matched_total": matched,
+                "last_terminal_revision": rev,
+                "seen_terminal_lines": lines,
+            }))
+            .unwrap()
+        };
+
+        let mut snap = ActivitySnapshot::default();
+        assert!(snap.install_schedule(Ok((
+            Vec::new(),
+            Vec::new(),
+            vec![make_mesh("rev-1", &["epoch 1"], MeshWatcherStatus::Active, 0)],
+        ))));
+        // Volatile terminal cursor / viewport lines changing must NOT report a snapshot change.
+        assert!(!snap.install_schedule(Ok((
+            Vec::new(),
+            Vec::new(),
+            vec![make_mesh(
+                "rev-2",
+                &["epoch 1", "epoch 2"],
+                MeshWatcherStatus::Active,
+                0,
+            )],
+        ))));
+        // Status or match count changes MUST still be reported.
+        assert!(snap.install_schedule(Ok((
+            Vec::new(),
+            Vec::new(),
+            vec![make_mesh(
+                "rev-2",
+                &["epoch 1", "epoch 2"],
+                MeshWatcherStatus::Exited,
+                1,
+            )],
+        ))));
     }
 }

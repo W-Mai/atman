@@ -54,6 +54,9 @@ pub fn tool_action_label(name: &str) -> String {
         "flow.kill" => "stop flow".into(),
         "flow.crystallize" => "crystallize skill".into(),
         "workspace.offload" => "offload".into(),
+        "watch" => "watch".into(),
+        "watcher.list" => "list watchers".into(),
+        "watcher.unwatch" => "cancel watcher".into(),
         tool => tool
             .rsplit_once('.')
             .map_or(tool, |(_, action)| action)

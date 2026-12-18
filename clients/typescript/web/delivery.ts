@@ -73,7 +73,35 @@ function formatPreviewPayloadBody(payload: unknown, topic: string, action: strin
 }
 
 function oneLine(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
+  return text.replace(/[\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function truncateInline(text: string, maxChars: number): string {
+  const cleaned = oneLine(text);
+  const chars = Array.from(cleaned);
+  return chars.length <= maxChars ? cleaned : `${chars.slice(0, maxChars).join("")}…`;
+}
+
+function shortRemoteTail(handle: string): string {
+  const cleaned = oneLine(handle).replace(/^@+/, "");
+  const colon = cleaned.indexOf(":");
+  const withoutHost = colon >= 0 ? cleaned.slice(colon + 1).trim() : cleaned;
+  const tail = withoutHost.split("/").pop() ?? withoutHost;
+  return Array.from(tail).slice(0, 8).join("");
+}
+
+function displayRemoteTarget(hostRaw: string, handleRaw: string): string {
+  const host = oneLine(hostRaw).replace(/^@+/, "");
+  const handle = oneLine(handleRaw).replace(/^@+/, "");
+  if (!handle) return host ? `@${host}` : "";
+  if (handle.includes(":")) return `@${handle}`;
+  return host ? `@${host}:${handle}` : handle;
+}
+
+function stripControlKeepNewlines(text: string): string {
+  return text
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
 }
 
 function clock(iso: unknown): string {
@@ -257,30 +285,160 @@ function parseNativeDelivery(envelope: unknown): DeliveryCard | undefined {
       const content = isRecord(data.content) ? data.content : undefined;
       if (!content) return undefined;
       const kind = asString(content.kind);
-      const host = asString(content.host);
-      const handle = asString(content.handle);
+      const rawHandle = nonEmptyField(content, ["handle", "target"]);
+      const explicitHost = oneLine(asString(content.host)).replace(/^@+/, "");
+      const host =
+        explicitHost ||
+        (() => {
+          const stripped = rawHandle.replace(/^@+/, "");
+          const colon = stripped.indexOf(":");
+          return colon > 0 ? oneLine(stripped.slice(0, colon)) : "";
+        })();
+      const hostChip = host ? `@${host}` : "";
+      const handleTail = shortRemoteTail(rawHandle);
+      const target = displayRemoteTarget(host, rawHandle);
+      const sourceKind = oneLine(asString(content.source_kind));
+      const pattern = oneLine(asString(content.pattern));
+
       if (kind === "remote_final_answer") {
         const answer = asString(content.answer);
         return {
           kind: "child",
-          label: oneLine(joined(["remote reply", host ? `@${host}` : "", shortId(handle.split("/").pop())])),
+          label: oneLine(joined(["remote reply", hostChip, handleTail])),
           time: accepted,
           body: trimBody(answer || "(empty reply)"),
         };
       }
       if (kind === "remote_interaction_waiting") {
-        const hint = asString(content.hint) || "Remote flow is waiting for approval or form input.";
+        const hint =
+          stripControlKeepNewlines(asString(content.hint)).trim() ||
+          "Remote flow is waiting for approval or form input.";
+        const approvals = Array.isArray(content.approvals)
+          ? content.approvals.length
+          : typeof content.approvals === "number" && content.approvals > 0
+            ? Math.floor(content.approvals)
+            : 0;
+        const waitingForms = Array.isArray(content.waiting_forms)
+          ? content.waiting_forms.length
+          : typeof content.waiting_forms === "number" && content.waiting_forms > 0
+            ? Math.floor(content.waiting_forms)
+            : 0;
+        const compactReview = content.compact_review !== null && content.compact_review !== undefined;
+        const details: string[] = [];
+        if (approvals > 0) details.push(`${approvals} ${approvals === 1 ? "approval" : "approvals"}`);
+        if (waitingForms > 0) details.push(`${waitingForms} ${waitingForms === 1 ? "form" : "forms"}`);
+        if (compactReview) details.push("compact review");
+        if (target) details.push(`target: ${target}`);
         return {
           kind: "watcher",
-          label: oneLine(joined(["remote waiting", host ? `@${host}` : "", shortId(handle.split("/").pop())])),
+          label: oneLine(joined(["remote waiting", hostChip, handleTail])),
           time: accepted,
-          body: trimBody(hint),
+          body: trimBody(details.length > 0 ? `${hint}\n${details.join(" · ")}` : hint),
+        };
+      }
+      if (kind === "remote_watch_matched") {
+        const mergedCount =
+          typeof content.merged_count === "number" && Number.isFinite(content.merged_count)
+            ? Math.max(0, Math.floor(content.merged_count))
+            : 0;
+        const exitCode =
+          typeof content.exit_code === "number" && Number.isFinite(content.exit_code)
+            ? Math.trunc(content.exit_code)
+            : undefined;
+        const gapDetected = content.gap_detected === true;
+        const label = oneLine(
+          joined([
+            "watch match",
+            hostChip,
+            sourceKind,
+            handleTail,
+            pattern ? `/${truncateInline(pattern, 28)}/` : "",
+            mergedCount > 1 ? `×${mergedCount} coalesced` : "",
+            exitCode !== undefined ? `exit ${exitCode}` : "",
+            gapDetected ? "⚠ gap detected" : "",
+          ]),
+        );
+
+        const maxMatchLines = 12;
+        const maxMatchLineChars = 240;
+        const allMatches: string[] = Array.isArray(content.matches)
+          ? content.matches
+              .filter((item): item is string => typeof item === "string")
+              .flatMap((entry) => stripControlKeepNewlines(entry).replace(/\r\n?/g, "\n").split("\n"))
+              .map((line) => line.trimEnd())
+              .filter((line) => line.trim().length > 0)
+          : [];
+        const bodyLines: string[] = [];
+        if (allMatches.length === 0) {
+          bodyLines.push(
+            exitCode !== undefined
+              ? `Remote ${sourceKind || "target"} exited with code ${exitCode}.`
+              : "Remote watch condition matched.",
+          );
+        } else {
+          for (const line of allMatches.slice(0, maxMatchLines)) {
+            const chars = Array.from(line);
+            bodyLines.push(
+              chars.length > maxMatchLineChars ? `${chars.slice(0, maxMatchLineChars).join("")}…` : line,
+            );
+          }
+          if (allMatches.length > maxMatchLines) {
+            const extra = allMatches.length - maxMatchLines;
+            bodyLines.push(`… +${extra} more ${extra === 1 ? "match" : "matches"}`);
+          }
+        }
+        const footerLines: string[] = [];
+        const metaLine = joined([target ? `target: ${target}` : "", pattern ? `pattern: ${pattern}` : ""]);
+        if (metaLine) footerLines.push(metaLine);
+        if (gapDetected) {
+          footerLines.push(
+            "⚠ gap detected: viewport turned over or connection dropped between polls; intermediate output may have been missed.",
+          );
+        }
+        const body =
+          footerLines.length > 0 ? `${bodyLines.join("\n")}\n\n${footerLines.join("\n")}` : bodyLines.join("\n");
+        return {
+          kind: "watcher",
+          label,
+          time: accepted,
+          body: trimBody(body),
+        };
+      }
+      if (kind === "remote_watch_expired") {
+        const lines = [
+          pattern
+            ? `No match for ${pattern} before the deadline.`
+            : "Watch expired before any matching event arrived.",
+        ];
+        if (target) lines.push(`target: ${target}`);
+        return {
+          kind: "watcher",
+          label: oneLine(joined(["watch expired", hostChip, handleTail])),
+          time: accepted,
+          body: trimBody(lines.join("\n")),
+        };
+      }
+      if (kind === "remote_watch_source_closed") {
+        const closedRaw = nonEmptyField(content, ["target", "handle"]);
+        const closedTarget = displayRemoteTarget(host, closedRaw);
+        const closedTail = shortRemoteTail(closedRaw);
+        const reason =
+          oneLine(asString(content.reason)) || "Remote watch target closed or became unavailable.";
+        const meta = joined([
+          closedTarget ? `target: ${closedTarget}` : "",
+          pattern ? `pattern: ${pattern}` : "",
+        ]);
+        return {
+          kind: "watcher",
+          label: oneLine(joined(["watch closed", hostChip, sourceKind, closedTail])),
+          time: accepted,
+          body: trimBody(meta ? `${reason}\n${meta}` : reason),
         };
       }
       const summary = asString(content.summary) || asString(content.text) || JSON.stringify(content, null, 2);
       return {
         kind: "watcher",
-        label: oneLine(joined(["watch", kind.replace(/_/g, " ") || "event", host ? `@${host}` : ""])),
+        label: oneLine(joined(["watch", kind.replace(/_/g, " ") || "event", hostChip])),
         time: accepted,
         body: trimBody(summary),
       };

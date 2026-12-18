@@ -74,6 +74,14 @@ impl TimersView {
                 view.ended_watchers.push(row);
             }
         }
+        for mesh in &snapshot.remote_mesh_watchers {
+            let row = remote_mesh_watcher_row(mesh);
+            if row.active {
+                view.watching.push(row);
+            } else {
+                view.ended_watchers.push(row);
+            }
+        }
         view.watching.sort_by_key(|row| (row.registered_at, row.id));
         view.ended_watchers
             .sort_by_key(|row| std::cmp::Reverse((row.registered_at, row.id)));
@@ -86,6 +94,7 @@ impl TimersView {
             && before.timers_error == after.timers_error
             && before.watchers_error == after.watchers_error
             && watcher_keys(before) == watcher_keys(after)
+            && remote_mesh_keys(before) == remote_mesh_keys(after)
     }
 
     pub fn title_count(&self) -> usize {
@@ -115,6 +124,35 @@ fn watcher_keys(snapshot: &ActivitySnapshot) -> Option<Vec<&WatchRegistration>> 
         .watchers
         .as_ref()
         .map(|rows| rows.iter().map(|row| &row.registration).collect())
+}
+
+#[derive(PartialEq, Eq)]
+struct RemoteMeshDisplayKey<'a> {
+    id: Uuid,
+    host: &'a str,
+    target: &'a atman_runtime::remote_host::MeshWatchTarget,
+    pattern: Option<&'a str>,
+    status: atman_runtime::remote_host::MeshWatcherStatus,
+    registered_at_unix_ms: u64,
+    matched_total: u64,
+    fires_count: u64,
+}
+
+fn remote_mesh_keys(snapshot: &ActivitySnapshot) -> Vec<RemoteMeshDisplayKey<'_>> {
+    snapshot
+        .remote_mesh_watchers
+        .iter()
+        .map(|mesh| RemoteMeshDisplayKey {
+            id: mesh.watch_id,
+            host: mesh.entry.alias.as_str(),
+            target: &mesh.target,
+            pattern: mesh.pattern.as_deref(),
+            status: mesh.status,
+            registered_at_unix_ms: mesh.registered_at_unix_ms,
+            matched_total: mesh.matched_total,
+            fires_count: mesh.fires_count,
+        })
+        .collect()
 }
 
 fn timer_row(record: &TimerRecord) -> TimerRow {
@@ -147,6 +185,54 @@ fn watcher_row(record: &WatchRecord) -> WatcherRow {
         label: one_line(&condition, CONTENT_LIMIT),
         registered_at,
         active,
+    }
+}
+
+fn remote_mesh_watcher_row(mesh: &atman_runtime::remote_host::PersistedMeshWatcher) -> WatcherRow {
+    use atman_runtime::remote_host::{MeshFlowWatchEvent, MeshWatchTarget, MeshWatcherStatus};
+
+    let status = match mesh.status {
+        MeshWatcherStatus::Active => "Active",
+        MeshWatcherStatus::Matched => "Matched",
+        MeshWatcherStatus::Cancelled => "Cancelled",
+        MeshWatcherStatus::Expired => "Expired",
+        MeshWatcherStatus::Exited => "Exited",
+        MeshWatcherStatus::SourceClosed => "Source closed",
+    }
+    .to_owned();
+    let condition = match (&mesh.target, &mesh.pattern) {
+        (MeshWatchTarget::Flow { .. }, Some(pat)) => format!("@{} · {}", mesh.display_handle(), pat),
+        (MeshWatchTarget::Flow { event, .. }, None) => {
+            let ev = match event {
+                MeshFlowWatchEvent::FinalAnswer => "Final answers",
+                MeshFlowWatchEvent::TurnCompleted { .. } => "Turn completed",
+                MeshFlowWatchEvent::InstanceClosed => "Flow closed",
+            };
+            format!("@{} · {ev}", mesh.display_handle())
+        }
+        (MeshWatchTarget::Terminal { label, .. }, Some(pat)) => {
+            format!("@{} ({label}) · {pat}", mesh.display_handle())
+        }
+        (MeshWatchTarget::Terminal { label, .. }, None) => {
+            if label.is_empty() {
+                format!("@{} · Terminal exit", mesh.display_handle())
+            } else {
+                format!("@{} ({label}) · Terminal exit", mesh.display_handle())
+            }
+        }
+    };
+    let registered_at = DateTime::from_timestamp_millis(mesh.registered_at_unix_ms as i64)
+        .unwrap_or_else(Utc::now);
+    WatcherRow {
+        id: mesh.watch_id,
+        kind: match &mesh.target {
+            MeshWatchTarget::Flow { .. } => "Remote Flow",
+            MeshWatchTarget::Terminal { .. } => "Remote Terminal",
+        },
+        status,
+        label: one_line(&condition, CONTENT_LIMIT),
+        registered_at,
+        active: mesh.status.is_active(),
     }
 }
 
@@ -243,5 +329,82 @@ mod tests {
         assert_eq!(labels(&view.finished), ["t9", "t5", "t1"]);
         assert_eq!(view.title_count(), 5);
         assert!(!TimersView::from_snapshot(&ActivitySnapshot::default()).loaded);
+    }
+
+    #[test]
+    fn remote_mesh_same_source_ignores_volatile_terminal_viewport_and_labels_terminal_exit() {
+        use atman_runtime::remote_host::{
+            MeshWatchTarget, MeshWatcherStatus, PersistedMeshWatcher,
+        };
+
+        let make_mesh = |rev: &str, lines: &[&str], status: MeshWatcherStatus, matched: u64| -> PersistedMeshWatcher {
+            serde_json::from_value(serde_json::json!({
+                "watch_id": "0194f2c1-0000-7000-8000-0000000000aa",
+                "local_session_id": "0194f2c1-0000-7000-8000-000000000001",
+                "local_instance_id": "0194f2c1-0000-7000-8000-000000000002",
+                "entry": {
+                    "alias": "gpu-box",
+                    "endpoint": "ssh://gpu-box.example",
+                },
+                "target": MeshWatchTarget::Terminal {
+                    session_id: Uuid::parse_str("0194f2c1-0000-7000-8000-000000000003").unwrap(),
+                    instance_id: Uuid::parse_str("0194f2c1-0000-7000-8000-000000000004").unwrap(),
+                    task_id: Uuid::parse_str("0194f2c1-0000-7000-8000-000000000005").unwrap(),
+                    label: "train".into(),
+                },
+                "pattern": null,
+                "once": false,
+                "cooldown_ms": 10_000,
+                "max_fires": null,
+                "status": status,
+                "registered_at_unix_ms": 1_766_000_000_000u64,
+                "expires_at_unix_ms": null,
+                "fires_count": 0,
+                "matched_total": matched,
+                "last_terminal_revision": rev,
+                "seen_terminal_lines": lines,
+            }))
+            .expect("mesh watcher fixture")
+        };
+
+        let before = ActivitySnapshot {
+            timers: Some(Vec::new()),
+            remote_mesh_watchers: vec![make_mesh("rev-1", &["epoch 1"], MeshWatcherStatus::Active, 0)],
+            ..ActivitySnapshot::default()
+        };
+        let viewport_only_churn = ActivitySnapshot {
+            timers: Some(Vec::new()),
+            remote_mesh_watchers: vec![make_mesh(
+                "rev-2",
+                &["epoch 1", "epoch 2", "epoch 3"],
+                MeshWatcherStatus::Active,
+                0,
+            )],
+            ..ActivitySnapshot::default()
+        };
+        assert!(
+            TimersView::same_source(&before, &viewport_only_churn),
+            "volatile seen_terminal_lines / last_terminal_revision changes must not churn :timers"
+        );
+
+        let status_changed = ActivitySnapshot {
+            timers: Some(Vec::new()),
+            remote_mesh_watchers: vec![make_mesh(
+                "rev-2",
+                &["epoch 3"],
+                MeshWatcherStatus::Exited,
+                1,
+            )],
+            ..ActivitySnapshot::default()
+        };
+        assert!(
+            !TimersView::same_source(&before, &status_changed),
+            "status or matched_total transitions must invalidate :timers"
+        );
+
+        let view = TimersView::from_snapshot(&before);
+        assert_eq!(view.watching.len(), 1);
+        assert!(view.watching[0].label.contains("Terminal exit"));
+        assert!(!view.watching[0].label.contains("exit != 0"));
     }
 }

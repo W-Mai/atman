@@ -1,7 +1,9 @@
 //! Typed JSON-RPC 2.0 client for peer Atman Daemons over SSH tunnels or HTTP(S).
 
 use std::{
+    collections::HashMap,
     path::Path,
+    sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -222,6 +224,53 @@ pub struct RemoteTerminalScreenSnapshot {
     pub lines: Option<Vec<String>>,
 }
 
+static TUNNEL_INVALIDATIONS_BY_ENDPOINT: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+
+/// Distinguish transient transport/tunnel failures from remote application or HTTP 4xx errors.
+pub(crate) fn is_transport_error(err: &anyhow::Error) -> bool {
+    let msg = format!("{err:#}").to_ascii_lowercase();
+    // Remote JSON-RPC errors (`-32xxx`) and HTTP 4xx client errors are never transport drops.
+    if msg.contains("error (-32") || msg.contains("returned http 4") {
+        return false;
+    }
+    for cause in err.chain() {
+        if let Some(req_err) = cause.downcast_ref::<reqwest::Error>() {
+            return req_err.is_connect()
+                || req_err.is_timeout()
+                || req_err.is_body()
+                || req_err.is_request();
+        }
+        if let Some(io_err) = cause.downcast_ref::<std::io::Error>() {
+            return matches!(
+                io_err.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::ConnectionRefused
+                    | std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::UnexpectedEof
+                    | std::io::ErrorKind::TimedOut
+                    | std::io::ErrorKind::NotConnected
+            );
+        }
+    }
+    msg.contains("connection refused")
+        || msg.contains("connection reset")
+        || msg.contains("connection closed")
+        || msg.contains("connection aborted")
+        || msg.contains("broken pipe")
+        || msg.contains("unexpected eof")
+        || msg.contains("channel closed")
+        || msg.contains("error sending request")
+        || msg.contains("error reading a body from connection")
+        || msg.contains("timed out")
+        || msg.contains("ssh tunnel")
+        || msg.contains("dns error")
+        || msg.contains("failed to lookup address")
+        || msg.contains("returned http 502")
+        || msg.contains("returned http 503")
+        || msg.contains("returned http 504")
+}
+
 fn is_method_unavailable_error(error: &anyhow::Error) -> bool {
     let text = format!("{error:#}").to_ascii_lowercase();
     text.contains("(-32601)")
@@ -306,6 +355,11 @@ impl RemoteHostClient {
     /// Tear down any cached SSH tunnel for this Host so the next `connect()` establishes a fresh
     /// tunnel after a Wi-Fi / VPN / network drop.
     pub fn invalidate_tunnel(&self) {
+        let map = TUNNEL_INVALIDATIONS_BY_ENDPOINT.get_or_init(|| Mutex::new(HashMap::new()));
+        *map.lock()
+            .unwrap()
+            .entry(self.entry.endpoint.trim().to_owned())
+            .or_insert(0) += 1;
         if SshEndpoint::is_ssh_url(&self.entry.endpoint)
             && let Ok(parsed) = SshEndpoint::parse(&self.entry.endpoint)
             && let Ok(spec) = SshTunnelSpec::new(
@@ -317,6 +371,14 @@ impl RemoteHostClient {
         {
             global_ssh_tunnels().invalidate(&spec);
         }
+    }
+
+    /// Per-endpoint monotonic count of `invalidate_tunnel()` calls (safe across parallel tests).
+    pub fn tunnel_invalidation_count_for(endpoint: &str) -> u64 {
+        TUNNEL_INVALIDATIONS_BY_ENDPOINT
+            .get()
+            .and_then(|map| map.lock().unwrap().get(endpoint.trim()).copied())
+            .unwrap_or(0)
     }
 
     pub async fn rpc(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value> {

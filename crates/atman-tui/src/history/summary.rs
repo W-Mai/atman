@@ -363,6 +363,8 @@ pub(super) fn result_card(tool: &str, input: Option<&Value>, parsed: &Value) -> 
         "preview.push" => preview_push_card(input, parsed),
         "flow.crystallize" => flow_crystallize_card(input, parsed),
         "workspace.offload" => workspace_offload_card(input, parsed),
+        "watch" => watch_card(input, parsed),
+        "watcher.list" => watcher_list_card(parsed),
         _ => None,
     }
 }
@@ -1242,6 +1244,419 @@ fn duration_label(ms: i64) -> String {
     }
 }
 
+fn human_duration_ms(ms: u64) -> String {
+    if ms < 1_000 {
+        format!("{ms}ms")
+    } else if ms < 60_000 {
+        format!("{}s", ms / 1_000)
+    } else if ms < 3_600_000 {
+        let mins = ms / 60_000;
+        let secs = (ms % 60_000) / 1_000;
+        if secs == 0 || mins >= 10 {
+            format!("{mins}m")
+        } else {
+            format!("{mins}m {secs}s")
+        }
+    } else {
+        let hours = ms / 3_600_000;
+        let mins = (ms % 3_600_000) / 60_000;
+        if mins == 0 {
+            format!("{hours}h")
+        } else {
+            format!("{hours}h {mins}m")
+        }
+    }
+}
+
+fn short_watch_id(raw: &str) -> String {
+    let cleaned = clean_text(raw).replace(['\n', '\r', '\t'], " ");
+    let trimmed = cleaned.trim();
+    let count = trimmed.chars().count();
+    if count <= 14 {
+        trimmed.to_owned()
+    } else {
+        let head: String = trimmed.chars().take(6).collect();
+        let tail: String = trimmed
+            .chars()
+            .skip(count.saturating_sub(4))
+            .collect();
+        format!("{head}…{tail}")
+    }
+}
+
+fn one_line_clean(raw: &str) -> String {
+    clean_text(raw)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn format_watch_target_handle(host: &str, handle: &str) -> String {
+    let host = one_line_clean(host).trim_start_matches('@').to_owned();
+    let handle = one_line_clean(handle);
+    if host.is_empty() {
+        return handle;
+    }
+    let stripped = handle.trim_start_matches('@');
+    if stripped.is_empty() {
+        format!("@{host}")
+    } else if stripped.contains(':') {
+        format!("@{stripped}")
+    } else {
+        format!("@{host}:{stripped}")
+    }
+}
+
+fn format_filter_event(filter: Option<&Value>) -> Option<String> {
+    match filter? {
+        Value::String(s) => {
+            let clean = one_line_clean(s);
+            (!clean.is_empty()).then_some(clean)
+        }
+        Value::Object(map) => {
+            if let Some(kind) = map.get("kind").and_then(Value::as_str) {
+                return Some(match kind {
+                    "final_answers" => "final_answer".to_owned(),
+                    "answer_contains" => map
+                        .get("value")
+                        .or_else(|| map.get("text"))
+                        .and_then(Value::as_str)
+                        .map(|t| format!("/{}/", one_line_clean(t)))
+                        .unwrap_or_else(|| "answer_contains".to_owned()),
+                    other => one_line_clean(other),
+                });
+            }
+            if map.contains_key("FinalAnswers") {
+                return Some("final_answer".to_owned());
+            }
+            if let Some(text) = map.get("AnswerContains").and_then(Value::as_str) {
+                return Some(format!("/{}/", one_line_clean(text)));
+            }
+            if map.contains_key("TurnCompleted") {
+                return Some("turn_completed".to_owned());
+            }
+            if map.contains_key("InstanceClosed") {
+                return Some("instance_closed".to_owned());
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn watch_card(input: Option<&Value>, parsed: &Value) -> Option<OutputItem> {
+    let raw_id = parsed
+        .get("watcher_id")
+        .or_else(|| parsed.get("watch_id"))
+        .and_then(Value::as_str)
+        .map(one_line_clean)
+        .filter(|s| !s.is_empty())?;
+
+    let input_str = |key: &str| {
+        input
+            .and_then(|v| v.get(key))
+            .and_then(Value::as_str)
+            .map(one_line_clean)
+            .filter(|s| !s.is_empty())
+    };
+    let parsed_str = |key: &str| {
+        parsed
+            .get(key)
+            .and_then(Value::as_str)
+            .map(one_line_clean)
+            .filter(|s| !s.is_empty())
+    };
+
+    let raw_handle = parsed_str("handle").or_else(|| input_str("handle")).unwrap_or_default();
+    let host = parsed_str("host")
+        .or_else(|| input_str("host"))
+        .filter(|h| !h.eq_ignore_ascii_case("local"))
+        .or_else(|| {
+            raw_handle
+                .trim_start_matches('@')
+                .split_once(':')
+                .map(|(prefix, _)| one_line_clean(prefix))
+                .filter(|h| !h.is_empty() && !h.eq_ignore_ascii_case("local"))
+        })
+        .unwrap_or_default();
+    let target = format_watch_target_handle(&host, &raw_handle);
+    let source = input_str("source").or_else(|| {
+        if raw_handle.contains("/term") {
+            Some("terminal".to_owned())
+        } else if !host.is_empty() {
+            Some("flow".to_owned())
+        } else {
+            None
+        }
+    });
+    let event = input_str("event");
+    let pattern = input_str("pattern");
+    let mode = input_str("mode").unwrap_or_else(|| "once".to_owned());
+    let cooldown_ms = input
+        .and_then(|v| v.get("cooldown_ms"))
+        .and_then(Value::as_u64)
+        .filter(|ms| *ms > 0);
+    let max_fires = input
+        .and_then(|v| v.get("max_fires"))
+        .and_then(Value::as_u64)
+        .filter(|n| *n > 0);
+    let timeout_ms = input
+        .and_then(|v| v.get("timeout_ms"))
+        .and_then(Value::as_u64)
+        .filter(|ms| *ms > 0);
+
+    let short_id = short_watch_id(&raw_id);
+    let subject = if !host.is_empty() {
+        format!("@{host}")
+    } else if !raw_handle.is_empty() {
+        raw_handle.clone()
+    } else {
+        short_id.clone()
+    };
+
+    let right = vec![
+        segment("active", SummaryTone::Success).bold(),
+        segment(" · ", SummaryTone::Meta),
+        segment(mode, SummaryTone::Accent),
+        segment(" · ", SummaryTone::Meta),
+        segment(short_id, SummaryTone::Meta),
+    ];
+
+    let mut rows: Vec<Row> = Vec::new();
+    if !target.is_empty() {
+        let mut row = vec![
+            segment("target   ", SummaryTone::Meta),
+            segment(target, SummaryTone::Value),
+        ];
+        if let Some(src) = &source {
+            row.push(segment(format!("  ({src})"), SummaryTone::Meta));
+        }
+        rows.push(row);
+    }
+    if let Some(evt) = event {
+        rows.push(vec![
+            segment("event    ", SummaryTone::Meta),
+            segment(evt, SummaryTone::Value),
+        ]);
+    }
+    if let Some(pat) = pattern {
+        rows.push(vec![
+            segment("pattern  ", SummaryTone::Meta),
+            segment(format!("/{pat}/"), SummaryTone::Value),
+        ]);
+    }
+    let mut limits = Vec::new();
+    if let Some(cd) = cooldown_ms {
+        limits.push(format!("cooldown {}", human_duration_ms(cd)));
+    }
+    if let Some(max) = max_fires {
+        limits.push(format!("max {}", plural(max as usize, "fire", "fires")));
+    }
+    if let Some(timeout) = timeout_ms {
+        limits.push(format!("timeout {}", human_duration_ms(timeout)));
+    }
+    if !limits.is_empty() {
+        rows.push(vec![
+            segment("limits   ", SummaryTone::Meta),
+            segment(limits.join(" · "), SummaryTone::Meta),
+        ]);
+    }
+
+    Some(summary_item(
+        "◎",
+        "watch",
+        subject,
+        SummaryTone::Accent,
+        right,
+        rows,
+    ))
+}
+
+fn watcher_list_card(parsed: &Value) -> Option<OutputItem> {
+    let items = parsed
+        .as_array()
+        .or_else(|| parsed.get("watchers").and_then(Value::as_array))?;
+    if !items.is_empty()
+        && !items.iter().all(|item| {
+            item.is_object()
+                && (item.get("watcher_id").is_some()
+                    || item.get("watch_id").is_some()
+                    || item.get("source").is_some())
+        })
+    {
+        return None;
+    }
+
+    let total = items.len();
+    let active = items
+        .iter()
+        .filter(|item| {
+            item.get("status")
+                .and_then(Value::as_str)
+                .is_none_or(|status| status.eq_ignore_ascii_case("active"))
+        })
+        .count();
+
+    let mut right = vec![segment(
+        format!("{active} active"),
+        if active > 0 {
+            SummaryTone::Success
+        } else {
+            SummaryTone::Meta
+        },
+    )];
+    if total != active {
+        right.push(segment(format!(" · {total} total"), SummaryTone::Meta));
+    }
+
+    let mut rows: Vec<Row> = Vec::new();
+    if items.is_empty() {
+        rows.push(vec![segment("no active watchers", SummaryTone::Meta)]);
+    } else {
+        for item in items.iter().take(GENERIC_ROWS) {
+            let status = item
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("active");
+            let (dot, dot_tone) = match status.to_ascii_lowercase().as_str() {
+                "active" => ("● ", SummaryTone::Success),
+                "matched" => ("✓ ", SummaryTone::Accent),
+                "source_closed" | "source_lost" | "history_gap" => ("⚠ ", SummaryTone::Warn),
+                _ => ("○ ", SummaryTone::Meta),
+            };
+            let source_obj = item.get("source").and_then(Value::as_object);
+            let source_kind = source_obj
+                .and_then(|s| s.get("kind"))
+                .and_then(Value::as_str)
+                .map(one_line_clean)
+                .unwrap_or_default();
+            let source_host = source_obj
+                .and_then(|s| s.get("host"))
+                .and_then(Value::as_str)
+                .map(one_line_clean)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_default();
+            let source_handle = source_obj
+                .and_then(|s| s.get("handle"))
+                .and_then(Value::as_str)
+                .map(one_line_clean)
+                .unwrap_or_default();
+            let is_remote = !source_host.is_empty()
+                || source_kind.starts_with("remote_")
+                || source_handle.contains(':');
+            let kind_label = match source_kind.as_str() {
+                "remote_terminal" => "remote terminal".to_owned(),
+                "remote_flow" => "remote flow".to_owned(),
+                other => other.replace('_', " "),
+            };
+            let display_handle = if is_remote {
+                format_watch_target_handle(&source_host, &source_handle)
+            } else {
+                source_handle
+            };
+
+            let mut row: Row = vec![segment(dot, dot_tone)];
+            if !kind_label.is_empty() {
+                row.push(segment(
+                    format!("{kind_label} "),
+                    if is_remote {
+                        SummaryTone::Accent
+                    } else {
+                        SummaryTone::Meta
+                    },
+                ));
+            }
+            if !display_handle.is_empty() {
+                row.push(segment(display_handle, SummaryTone::Value));
+            } else if let Some(id) = item
+                .get("watcher_id")
+                .or_else(|| item.get("watch_id"))
+                .and_then(Value::as_str)
+            {
+                row.push(segment(short_watch_id(id), SummaryTone::Value));
+            }
+
+            if let Some(pat) = item
+                .get("pattern")
+                .and_then(Value::as_str)
+                .map(one_line_clean)
+                .filter(|s| !s.is_empty())
+            {
+                row.push(segment(" · ", SummaryTone::Meta));
+                row.push(segment(format!("/{pat}/"), SummaryTone::Value));
+            } else if let Some(evt) = format_filter_event(item.get("filter")) {
+                row.push(segment(format!(" · {evt}"), SummaryTone::Meta));
+            }
+
+            let mode = item
+                .get("mode")
+                .and_then(Value::as_str)
+                .map(one_line_clean)
+                .or_else(|| {
+                    item.get("once")
+                        .and_then(Value::as_bool)
+                        .map(|once| if once { "once" } else { "persist" }.to_owned())
+                });
+            if let Some(mode) = mode.filter(|m| !m.is_empty()) {
+                row.push(segment(format!(" · {mode}"), SummaryTone::Meta));
+            }
+
+            let fires = item.get("fires_count").and_then(Value::as_u64);
+            let max_fires = item.get("max_fires").and_then(Value::as_u64);
+            match (fires, max_fires) {
+                (Some(count), Some(max)) => {
+                    row.push(segment(format!(" · {count}/{max} fires"), SummaryTone::Meta));
+                }
+                (Some(count), None) if count > 0 => {
+                    row.push(segment(
+                        format!(" · {}", plural(count as usize, "fire", "fires")),
+                        SummaryTone::Meta,
+                    ));
+                }
+                (None, Some(max)) => {
+                    row.push(segment(format!(" · max {max}"), SummaryTone::Meta));
+                }
+                _ => {}
+            }
+
+            if let Some(cd) = item
+                .get("cooldown_ms")
+                .and_then(Value::as_u64)
+                .filter(|ms| *ms > 0)
+            {
+                row.push(segment(
+                    format!(" · cd {}", human_duration_ms(cd)),
+                    SummaryTone::Meta,
+                ));
+            }
+
+            if let Some(age_ms) = item.get("age_ms").and_then(Value::as_u64) {
+                row.push(segment(
+                    format!(" · {}", human_duration_ms(age_ms)),
+                    SummaryTone::Meta,
+                ));
+            }
+
+            rows.push(row);
+        }
+        if items.len() > GENERIC_ROWS {
+            rows.push(vec![segment(
+                format!("… +{} more", plural(items.len() - GENERIC_ROWS, "watcher", "watchers")),
+                SummaryTone::Meta,
+            )]);
+        }
+    }
+
+    Some(summary_item(
+        "◎",
+        "watchers",
+        String::new(),
+        SummaryTone::Accent,
+        right,
+        rows,
+    ))
+}
+
 /// Counts from the one `test result:` line libtest prints, e.g.
 /// `test result: ok. 41 passed; 3 failed; 0 ignored; ...`. A workspace run prints one line per
 /// test binary and the tail may have lost earlier ones, so more than one line gives no counts.
@@ -1661,6 +2076,168 @@ mod tests {
         assert_eq!(
             atman_runtime::message::tool_action_label("workspace.offload"),
             "offload"
+        );
+    }
+
+    #[test]
+    fn watch_and_watcher_list_render_dedicated_summary_cards_without_age_ms_title() {
+        // 1. Remote mesh `watch` card with mode, pattern, cooldown_ms, max_fires, timeout_ms.
+        let remote_input = json!({
+            "handle": "gpu-box:11111111-1111-7111-8111-111111111111/22222222-2222-7222-8222-222222222222/term/33333333-3333-7333-8333-333333333333",
+            "source": "terminal",
+            "pattern": "PANIC|OOM",
+            "mode": "persist",
+            "cooldown_ms": 10_000,
+            "max_fires": 5,
+            "timeout_ms": 300_000,
+        });
+        let remote_output = json!({
+            "watcher_id": "w_0194f2c100007000800000000000abcd",
+            "host": "gpu-box",
+            "handle": "gpu-box:11111111-1111-7111-8111-111111111111/22222222-2222-7222-8222-222222222222/term/33333333-3333-7333-8333-333333333333",
+        });
+        let card = result_card("watch", Some(&remote_input), &remote_output)
+            .expect("remote watch must produce dedicated summary card");
+        let OutputItem::FsDetail {
+            view:
+                FsDetail::Summary {
+                    heading,
+                    subject,
+                    right,
+                    rows,
+                    ..
+                },
+            ..
+        } = card
+        else {
+            panic!("expected FsDetail::Summary");
+        };
+        assert_eq!(heading, "watch");
+        assert_eq!(subject, "@gpu-box");
+        let right_text: String = right.iter().map(|s| s.text.as_str()).collect();
+        assert!(right_text.contains("active"));
+        assert!(right_text.contains("persist"));
+        assert!(right_text.contains("w_0194…abcd"));
+        let lines: Vec<String> = rows
+            .iter()
+            .map(|r| r.iter().map(|s| s.text.as_str()).collect::<String>())
+            .collect();
+        assert!(lines.iter().any(|l| l.contains("@gpu-box:") && l.contains("(terminal)")));
+        assert!(lines.iter().any(|l| l.contains("/PANIC|OOM/")));
+        assert!(lines.iter().any(|l| l.contains("cooldown 10s") && l.contains("max 5 fires") && l.contains("timeout 5m")));
+
+        // 2. Local `watch` card.
+        let local_input = json!({
+            "handle": "b3",
+            "pattern": "READY",
+            "mode": "once",
+        });
+        let local_output = json!({
+            "watcher_id": "w_1234",
+        });
+        let local_card = result_card("watch", Some(&local_input), &local_output)
+            .expect("local watch must produce dedicated summary card");
+        let OutputItem::FsDetail {
+            view: FsDetail::Summary { subject, right, rows, .. },
+            ..
+        } = local_card
+        else {
+            panic!("expected FsDetail::Summary");
+        };
+        assert_eq!(subject, "b3");
+        let local_right: String = right.iter().map(|s| s.text.as_str()).collect();
+        assert!(local_right.contains("once") && local_right.contains("w_1234"));
+        let local_lines: Vec<String> = rows
+            .iter()
+            .map(|r| r.iter().map(|s| s.text.as_str()).collect::<String>())
+            .collect();
+        assert!(local_lines.iter().any(|l| l.contains("b3")));
+        assert!(local_lines.iter().any(|l| l.contains("/READY/")));
+
+        // 3. `watcher.list` card: verifies `age_ms:` NEVER appears and both remote & local watchers render crisply.
+        let list_payload = json!([
+            {
+                "watcher_id": "w_0194f2c1000070008000000000000001",
+                "source": {
+                    "kind": "remote_terminal",
+                    "host": "gpu-box",
+                    "handle": "gpu-box:1111/2222/term/3333"
+                },
+                "pattern": "CUDA OOM",
+                "mode": "persist",
+                "cooldown_ms": 10_000,
+                "max_fires": 5,
+                "fires_count": 2,
+                "age_ms": 240_000
+            },
+            {
+                "watcher_id": "w_0194f2c1000070008000000000000002",
+                "source": {
+                    "kind": "bash",
+                    "handle": "b3",
+                    "incarnation": "0194f2c1-0000-7000-8000-000000000009"
+                },
+                "pattern": "DONE",
+                "mode": "once",
+                "age_ms": 12_345
+            },
+            {
+                "watcher_id": "w_0194f2c1000070008000000000000003",
+                "source": {
+                    "kind": "flow",
+                    "handle": "1111/2222"
+                },
+                "pattern": null,
+                "filter": { "kind": "answer_contains", "value": "DEPLOYED" },
+                "mode": "once",
+                "age_ms": 5_000
+            }
+        ]);
+        let list_card = result_card("watcher.list", None, &list_payload)
+            .expect("watcher.list must produce dedicated summary card");
+        let OutputItem::FsDetail {
+            view: FsDetail::Summary { heading, right, rows, .. },
+            ..
+        } = list_card
+        else {
+            panic!("expected FsDetail::Summary");
+        };
+        assert_eq!(heading, "watchers");
+        let list_right: String = right.iter().map(|s| s.text.as_str()).collect();
+        assert!(list_right.contains("3 active"));
+        let list_lines: Vec<String> = rows
+            .iter()
+            .map(|r| r.iter().map(|s| s.text.as_str()).collect::<String>())
+            .collect();
+        assert_eq!(list_lines.len(), 3);
+        assert!(
+            list_lines.iter().all(|l| !l.contains("age_ms:")),
+            "must never render raw age_ms key: {list_lines:?}"
+        );
+        assert!(list_lines[0].contains("remote terminal"));
+        assert!(list_lines[0].contains("@gpu-box:1111/2222/term/3333"));
+        assert!(list_lines[0].contains("/CUDA OOM/"));
+        assert!(list_lines[0].contains("2/5 fires"));
+        assert!(list_lines[0].contains("cd 10s"));
+        assert!(list_lines[0].contains("4m"));
+        assert!(list_lines[1].contains("bash b3"));
+        assert!(list_lines[1].contains("/DONE/"));
+        assert!(list_lines[1].contains("once"));
+        assert!(list_lines[1].contains("12s"));
+        assert!(list_lines[2].contains("flow 1111/2222"));
+        assert!(list_lines[2].contains("/DEPLOYED/"));
+
+        // Verify ToolDisplayMeta retains `watch` input and action labels are human-readable.
+        let meta = crate::history::ToolDisplayMeta::from_tool_use("watch", &remote_input, None);
+        assert!(meta.input.is_some());
+        assert_eq!(atman_runtime::message::tool_action_label("watch"), "watch");
+        assert_eq!(
+            atman_runtime::message::tool_action_label("watcher.list"),
+            "list watchers"
+        );
+        assert_eq!(
+            atman_runtime::message::tool_action_label("watcher.unwatch"),
+            "cancel watcher"
         );
     }
 }

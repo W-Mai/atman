@@ -2910,3 +2910,1165 @@ async fn real_daemon_compute_teleport_hardening_timeout_artifacts_hint_and_disco
 
     remote.shutdown().await;
 }
+
+async fn launch_real_remote_flow(
+    remote: &RealRemoteDaemon,
+    title: &str,
+) -> (Uuid, FlowInstanceId<AtmanUuid>, FlowWorker) {
+    let remote_sid = Uuid::now_v7();
+    let remote_fid = FlowInstanceId(remote_sid.into());
+    let hub = ConfigHub::from_config_dir(&remote.config_dir);
+    let root = RuntimeStore::open(&remote.data_dir).unwrap();
+    let remote_sess = remote
+        .daemon
+        .runtime_host()
+        .attach_session(
+            root.create_session(SessionDescriptor {
+                id: remote_sid,
+                title: title.into(),
+                project: None,
+                configuration: SessionConfiguration::Atman(hub.source()),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    let desc = flow_descriptor(remote_sid, Some(remote_fid.clone()));
+    let launch_id = desc.creation_request;
+    let launched = remote
+        .daemon
+        .runtime_host()
+        .launch_flow(
+            desc,
+            LaunchInput {
+                name: None,
+                display_label: None,
+                scope: None,
+                workspace: None,
+                initial_goal: None,
+                execution: Some(EntryBinding {
+                    user_routes: false,
+                    session_start: false,
+                    first_turn: TurnId(launch_id.into()),
+                    first_run: RunId(launch_id.into()),
+                    authority: EffectiveAuthority::root(&TrustConfig::default(), false, None),
+                }),
+                request: EntryRequest {
+                    request_id: launch_id,
+                    sender: SenderIdentity::Host(Uuid::now_v7()),
+                    recipient: FlowRef {
+                        session_id: remote_sid.into(),
+                        instance_id: remote_fid.clone(),
+                    },
+                    arguments: Default::default(),
+                    invocation: Default::default(),
+                    start: EntryStart::Waiting,
+                },
+                inherited_outputs: vec![],
+                continued_from: None,
+                inherited_context: vec![],
+                result_route: None,
+            },
+            |_, _| Ok(()),
+        )
+        .await
+        .unwrap();
+    let snap = remote_sess.snapshot().await.unwrap();
+    remote_sess
+        .select_default(snap.cursor, remote_fid.clone())
+        .await
+        .unwrap();
+    (remote_sid, remote_fid, launched.worker)
+}
+
+fn received_watcher_payloads(
+    data_dir: &std::path::Path,
+    session_id: Uuid,
+    instance_id: &FlowInstanceId<AtmanUuid>,
+) -> Vec<serde_json::Value> {
+    let page = RuntimeStore::inspect_session(data_dir, session_id)
+        .unwrap()
+        .inspect_inbox(instance_id, InboxSide::Received, None, 50)
+        .unwrap();
+    page.items
+        .into_iter()
+        .filter_map(|entry| {
+            let atman_runtime::flow_store::inbox_view::InboxHistoryItem::Received(item) = entry
+            else {
+                return None;
+            };
+            let atman_runtime::flow_store::inbox::InboxPayload::Watcher { content, .. } =
+                item.envelope.request.payload
+            else {
+                return None;
+            };
+            Some(content)
+        })
+        .collect()
+}
+
+/// Batch D E2E #1: Genuine `RuntimeHost` shutdown + `attach_session` restart resumes persisted
+/// `remote_mesh_watchers.json` and delivers subsequent remote matches without replaying baseline.
+#[tokio::test]
+async fn real_daemon_mesh_watch_survives_genuine_runtime_host_restart() {
+    use atman_runtime::{remote_host::RemoteHostClient, watch::Watch};
+
+    let remote = RealRemoteDaemon::start("mesh_restart").await;
+    let local = build_local_caller(eager_allow_trust()).await;
+    let (remote_sid, remote_fid, _remote_worker) =
+        launch_real_remote_flow(&remote, "Restart Target").await;
+    drop(_remote_worker);
+    register_and_remember_peer(&local, &remote, "peer").await;
+
+    let handle = format!("peer:{remote_sid}/{}", remote_fid.0.0);
+    let local_sid = local.worker_a.address().session_id.0;
+    let local_fid = local.worker_a.address().instance_id.clone();
+
+    // Register persistent cross-Host sentinel on Host A.
+    let reg = Watch
+        .call(
+            ToolArgs {
+                positional: vec![],
+                named: [
+                    ("handle".into(), Value::Str(handle.clone())),
+                    ("pattern".into(), Value::Str("AFTER_RESTART".into())),
+                    ("mode".into(), Value::Str("persist".into())),
+                    ("cooldown_ms".into(), Value::Int(100)),
+                ]
+                .into(),
+            },
+            &local.ctx,
+        )
+        .await
+        .unwrap()
+        .to_json()
+        .unwrap();
+    let watcher_id = reg["watcher_id"].as_str().unwrap().to_owned();
+    assert!(watcher_id.starts_with("w_"));
+
+    // Complete Host A's active setup turn so the session shuts down cleanly as an idle session,
+    // then genuinely shut down Host A's RuntimeHost (preserving TempDir & data_dir on disk)!
+    let LocalCallerFixture {
+        _dir: _keep_local_dir,
+        data_dir: local_data_dir,
+        _host: host_a,
+        sess_a,
+        worker_a,
+        ctx,
+        ..
+    } = local;
+    let st = worker_a.state().await.unwrap();
+    if let atman_rt::InstanceState::Open(atman_rt::InstanceActivity::Active(active)) = st.state() {
+        worker_a
+            .transition(
+                st.revision(),
+                FlowTransition::TurnFinished {
+                    lease: active.lease.clone(),
+                    outcome: atman_rt::TurnOutcome::Completed,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    drop(ctx);
+    drop(worker_a);
+    drop(sess_a);
+    host_a.shutdown().await.unwrap();
+
+    // Boot a brand-new RuntimeHost and attach Host A's persisted session -> resumes mesh watchers!
+    let restarted_host = RuntimeHost::default();
+    let reopened = RuntimeStore::open(&local_data_dir)
+        .unwrap()
+        .open_session(local_sid)
+        .unwrap();
+    let restarted_sess = restarted_host.attach_session(reopened).unwrap();
+    // Ensure local recipient flow worker is ready to accept resumed deliveries.
+    let _restarted_worker = restarted_host
+        .flow(&FlowRef {
+            session_id: local_sid.into(),
+            instance_id: local_fid.clone(),
+        })
+        .await
+        .unwrap();
+
+    // Publish a new matching answer on Host B using a fresh RemoteHostClient.
+    let peer_client = RemoteHostClient::connect(&ConfiguredHostEntry {
+        alias: "peer".into(),
+        endpoint: remote.endpoint.clone(),
+        token_env: remote.token_env.clone(),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    peer_client
+        .interject(
+            remote_sid,
+            remote_fid.0.0,
+            "AFTER_RESTART incident on worker 3",
+            atman_runtime::flow_store::inbox::DeliveryMode::NextTurn,
+            Uuid::now_v7(),
+        )
+        .await
+        .unwrap();
+
+    let mut matched = false;
+    for _ in 0..80 {
+        let payloads = received_watcher_payloads(&local_data_dir, local_sid, &local_fid);
+        if payloads.iter().any(|c| {
+            c["kind"] == "remote_watch_matched"
+                && format!("{c}").contains("AFTER_RESTART incident on worker 3")
+        }) {
+            matched = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        matched,
+        "restarted RuntimeHost must resume persisted remote_mesh_watchers.json and deliver match"
+    );
+
+    drop(_restarted_worker);
+    drop(restarted_sess);
+    restarted_host.shutdown().await.unwrap();
+    remote.shutdown().await;
+}
+
+/// Batch D E2E #2: Buffered cooldown matches are flushed BEFORE `expires_at_unix_ms` transitions
+/// the watcher to `Expired`, so BOTH `remote_watch_matched` and `remote_watch_expired` arrive!
+#[tokio::test]
+async fn real_daemon_mesh_watch_expiry_flushes_pending_coalesced_before_expiring() {
+    use atman_runtime::{
+        remote_host::{MeshWatcherStatus, list_remote_mesh_watchers},
+        watch::Watch,
+    };
+
+    let remote = RealRemoteDaemon::start("mesh_expiry_flush").await;
+    let local = build_local_caller(eager_allow_trust()).await;
+    let (remote_sid, remote_fid, _remote_worker) =
+        launch_real_remote_flow(&remote, "Expiry Target").await;
+    drop(_remote_worker);
+    register_and_remember_peer(&local, &remote, "peer").await;
+
+    let handle = format!("peer:{remote_sid}/{}", remote_fid.0.0);
+    let local_sid = local.worker_a.address().session_id.0;
+    let local_fid = local.worker_a.address().instance_id.clone();
+
+    // Long cooldown (15s) + shorter lifetime (4s): 1st hit fires immediately and starts cooldown;
+    // 2nd hit buffers in `pending_coalesced`; expiry at 4s must flush 2nd hit BEFORE expiring!
+    let reg = Watch
+        .call(
+            ToolArgs {
+                positional: vec![],
+                named: [
+                    ("handle".into(), Value::Str(handle.clone())),
+                    ("pattern".into(), Value::Str("ALERT".into())),
+                    ("mode".into(), Value::Str("persist".into())),
+                    ("cooldown_ms".into(), Value::Int(15_000)),
+                    ("timeout_ms".into(), Value::Int(4_000)),
+                ]
+                .into(),
+            },
+            &local.ctx,
+        )
+        .await
+        .unwrap()
+        .to_json()
+        .unwrap();
+    let watch_uuid = Uuid::parse_str(
+        reg["watcher_id"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("w_")
+            .unwrap(),
+    )
+    .unwrap();
+
+    // 1st hit fires immediately -> fire_sequence = 1.
+    FlowInterject
+        .call(
+            ToolArgs {
+                positional: vec![],
+                named: [
+                    ("handle".into(), Value::Str(handle.clone())),
+                    ("text".into(), Value::Str("ALERT initial".into())),
+                    ("watch_reply".into(), Value::Bool(false)),
+                ]
+                .into(),
+            },
+            &local.ctx,
+        )
+        .await
+        .unwrap();
+
+    let mut saw_first = false;
+    for _ in 0..60 {
+        let payloads = received_watcher_payloads(&local.data_dir, local_sid, &local_fid);
+        if payloads
+            .iter()
+            .any(|c| c["kind"] == "remote_watch_matched" && c["fire_sequence"] == 1)
+        {
+            saw_first = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(saw_first, "first match must fire immediately");
+
+    // 2nd hit arrives inside the 15s cooldown window and gets buffered in `pending_coalesced`.
+    FlowInterject
+        .call(
+            ToolArgs {
+                positional: vec![],
+                named: [
+                    ("handle".into(), Value::Str(handle.clone())),
+                    ("text".into(), Value::Str("ALERT buffered-before-expiry".into())),
+                    ("watch_reply".into(), Value::Bool(false)),
+                ]
+                .into(),
+            },
+            &local.ctx,
+        )
+        .await
+        .unwrap();
+
+    // Wait for expiry (~4s) to flush BOTH the buffered match AND `remote_watch_expired`.
+    let mut saw_flushed_and_expired = false;
+    for _ in 0..160 {
+        let payloads = received_watcher_payloads(&local.data_dir, local_sid, &local_fid);
+        let has_flushed = payloads.iter().any(|c| {
+            c["kind"] == "remote_watch_matched"
+                && c["fire_sequence"] == 2
+                && format!("{c}").contains("ALERT buffered-before-expiry")
+        });
+        let has_expired = payloads.iter().any(|c| c["kind"] == "remote_watch_expired");
+        if has_flushed && has_expired {
+            saw_flushed_and_expired = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
+    assert!(
+        saw_flushed_and_expired,
+        "expiry must flush buffered pending_coalesced match BEFORE delivering remote_watch_expired; got: {:?}",
+        received_watcher_payloads(&local.data_dir, local_sid, &local_fid)
+    );
+
+    let session_dir = local.worker_a.session_storage_dir().unwrap();
+    let persisted = list_remote_mesh_watchers(&session_dir, local_fid.0.0, false);
+    let rec = persisted.iter().find(|r| r.watch_id == watch_uuid).unwrap();
+    assert_eq!(rec.status, MeshWatcherStatus::Expired);
+    assert_eq!(rec.fires_count, 2);
+
+    remote.shutdown().await;
+}
+
+/// Batch D E2E #3: `flow.watch_directory` & `host.watch_directory` include flows that have ONLY
+/// remote mesh watchers; `flow.watchers` exposes `remote_mesh` metadata + real `pending` count;
+/// `flow.save_watcher` rejects editing a remote mesh watcher cleanly; `flow.cancel_watcher`
+/// cancels it and immediately wakes `wait_for_watchers` + `ActivityReader`.
+#[tokio::test]
+async fn real_daemon_mesh_watch_directory_visibility_edit_guard_and_cancel_wakes_wait() {
+    use atman_proto::directories::{
+        FlowWatchersPage, HostWatchDirectoryPage, WatchDirectoryPage, WatcherStatus,
+    };
+    use atman_runtime::{remote_host::RemoteHostClient, watch::Watch};
+
+    let host_a_daemon = RealRemoteDaemon::start("mesh_dir_host_a").await;
+    let host_b_daemon = RealRemoteDaemon::start("mesh_dir_host_b").await;
+
+    // Create Host A's session & flow inside `host_a_daemon` so `host_a_daemon` owns the worker!
+    let local_sid = Uuid::now_v7();
+    let hub_a = ConfigHub::from_config_dir(&host_a_daemon.config_dir);
+    let root_a = RuntimeStore::open(&host_a_daemon.data_dir).unwrap();
+    let sess_a = host_a_daemon
+        .daemon
+        .runtime_host()
+        .attach_session(
+            root_a
+                .create_session(SessionDescriptor {
+                    id: local_sid,
+                    title: "Mesh Observer".into(),
+                    project: None,
+                    configuration: SessionConfiguration::Atman(hub_a.source()),
+                })
+                .unwrap(),
+        )
+        .unwrap();
+    let worker_a = sess_a
+        .create_flow(flow_descriptor(local_sid, None))
+        .await
+        .unwrap();
+    let lease_a = start_worker(&worker_a).await;
+    let client_a = host_a_daemon
+        .daemon
+        .runtime_host()
+        .bind_invocation(lease_a.clone())
+        .await
+        .unwrap();
+    let hosts_path_a = host_a_daemon.config_dir.join("hosts.toml");
+    save_host_entry_at(
+        &hosts_path_a,
+        ConfiguredHostEntry {
+            alias: "peer".into(),
+            endpoint: host_b_daemon.endpoint.clone(),
+            token_env: host_b_daemon.token_env.clone(),
+            ..Default::default()
+        },
+        true,
+    )
+    .unwrap();
+    let snap_a = sess_a.snapshot().await.unwrap();
+    sess_a
+        .grant_access(
+            snap_a.cursor,
+            atman_runtime::flow_store::access::FlowGrant {
+                id: Uuid::now_v7(),
+                grantee: worker_a.address().clone(),
+                target: AccessTarget::RemoteHost("peer".into()),
+                actions: [
+                    FlowAction::Discover,
+                    FlowAction::ReadOutput,
+                    FlowAction::ReadContext,
+                    FlowAction::Send,
+                    FlowAction::Watch,
+                ]
+                .into_iter()
+                .collect(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let mut ctx_a = ToolCtx::new()
+        .with_flow_client(client_a)
+        .with_session_runtime(worker_a.context().clone());
+    ctx_a.turn_id = Some(lease_a.turn.clone());
+    ctx_a.runtime_data_dir = Some(host_a_daemon.data_dir.clone());
+    ctx_a.remote_hosts_path = Some(hosts_path_a);
+
+    let (remote_sid, remote_fid, _remote_worker) =
+        launch_real_remote_flow(&host_b_daemon, "Directory Remote Target").await;
+    drop(_remote_worker);
+    let remote_handle = format!("peer:{remote_sid}/{}", remote_fid.0.0);
+
+    // Subscribe to Host A's ActivityReader to verify `:timers` observes remote mesh watchers live!
+    let mut activity_reader = worker_a.subscribe_activity().await.unwrap();
+
+    // Register ONLY a remote mesh watcher on Host A (0 local FlowStore watchers!).
+    let reg = Watch
+        .call(
+            ToolArgs {
+                positional: vec![],
+                named: [
+                    ("handle".into(), Value::Str(remote_handle.clone())),
+                    ("pattern".into(), Value::Str("BURST".into())),
+                    ("mode".into(), Value::Str("persist".into())),
+                    ("cooldown_ms".into(), Value::Int(10_000)),
+                ]
+                .into(),
+            },
+            &ctx_a,
+        )
+        .await
+        .unwrap()
+        .to_json()
+        .unwrap();
+    let watch_uuid = Uuid::parse_str(
+        reg["watcher_id"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("w_")
+            .unwrap(),
+    )
+    .unwrap();
+
+    // ActivityReader must live-refresh `remote_mesh_watchers` without a FlowStore commit!
+    let mut saw_in_activity = false;
+    for _ in 0..40 {
+        let snap = activity_reader.snapshot();
+        if snap
+            .remote_mesh_watchers
+            .iter()
+            .any(|m| m.watch_id == watch_uuid && m.status.is_active())
+        {
+            saw_in_activity = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        saw_in_activity,
+        "ActivityReader must observe active persisted remote mesh watcher for :timers"
+    );
+
+    // Connect an RPC client to Host A daemon.
+    let rpc_a = RemoteHostClient::connect(&ConfiguredHostEntry {
+        alias: "host_a".into(),
+        endpoint: host_a_daemon.endpoint.clone(),
+        token_env: host_a_daemon.token_env.clone(),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+
+    let local_fid = worker_a.address().instance_id.0.0;
+    let flow_addr_json = serde_json::json!({ "session_id": local_sid, "instance_id": local_fid });
+
+    // 1. Both `host.watch_directory` and `flow.watch_directory` MUST list Host A's flow even though
+    // it has 0 local FlowStore watchers and only 1 remote mesh watcher!
+    let host_dir: HostWatchDirectoryPage = serde_json::from_value(
+        rpc_a
+            .rpc("host.watch_directory", serde_json::json!({ "after": null }))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let owner_row = host_dir
+        .owners
+        .iter()
+        .find(|o| o.owner.session_id.0 == local_sid && o.owner.instance_id == local_fid)
+        .expect("host.watch_directory must include flow with only remote mesh watchers");
+    assert_eq!(owner_row.active, 1);
+    assert_eq!(owner_row.total, 1);
+
+    let flow_dir: WatchDirectoryPage = serde_json::from_value(
+        rpc_a
+            .rpc(
+                "flow.watch_directory",
+                serde_json::json!({ "flow": flow_addr_json, "after": null }),
+            )
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        flow_dir
+            .owners
+            .iter()
+            .any(|o| o.owner.session_id.0 == local_sid
+                && o.owner.instance_id == local_fid
+                && o.active == 1
+                && o.total == 1),
+        "flow.watch_directory must include flow with only remote mesh watchers"
+    );
+
+    // 2. Trigger 1st hit (fires immediately) + 2nd hit (buffered in `pending_coalesced` during 10s cooldown).
+    for text in ["BURST one", "BURST two-buffered"] {
+        FlowInterject
+            .call(
+                ToolArgs {
+                    positional: vec![],
+                    named: [
+                        ("handle".into(), Value::Str(remote_handle.clone())),
+                        ("text".into(), Value::Str(text.into())),
+                        ("watch_reply".into(), Value::Bool(false)),
+                    ]
+                    .into(),
+                },
+                &ctx_a,
+            )
+            .await
+            .unwrap();
+    }
+
+    // Wait until `flow.watchers` shows `fires_count == 1` and `pending >= 1` with rich `remote_mesh` meta!
+    let mut found_row = None;
+    for _ in 0..80 {
+        let page: FlowWatchersPage = serde_json::from_value(
+            rpc_a
+                .rpc(
+                    "flow.watchers",
+                    serde_json::json!({ "flow": flow_addr_json, "before": null }),
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        if let Some(row) = page.records.into_iter().find(|r| r.definition.id == watch_uuid)
+            && row.pending >= 1
+            && row.input_committed >= 1
+        {
+            found_row = Some(row);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let row = found_row.expect("flow.watchers must expose remote mesh watcher with real pending & fires_count");
+    assert_eq!(row.status, WatcherStatus::Active);
+    assert!(row.last_event.is_some());
+    let meta = row
+        .remote_mesh
+        .as_ref()
+        .expect("WatcherRow.remote_mesh must be populated");
+    assert_eq!(meta.host, "peer");
+    assert_eq!(meta.target_kind, "flow");
+    assert!(meta.target.starts_with("@peer:"), "{}", meta.target);
+    assert_eq!(meta.event.as_deref(), Some("final_answer"));
+    assert_eq!(meta.cooldown_ms, 10_000);
+    assert_eq!(meta.fires_count, 1);
+    assert!(meta.last_matched_at.is_some());
+
+    // 3. `flow.save_watcher` MUST reject editing a remote mesh watcher in place cleanly!
+    let mut replacement = row.definition.clone();
+    replacement.id = Uuid::now_v7();
+    let edit_err = rpc_a
+        .rpc(
+            "flow.save_watcher",
+            serde_json::json!({
+                "flow": flow_addr_json,
+                "expected": row.definition,
+                "replacement": replacement,
+            }),
+        )
+        .await
+        .expect_err("editing a remote mesh watcher via flow.save_watcher must be rejected");
+    assert!(
+        format!("{edit_err:#}").contains("Remote mesh watchers cannot be edited in place"),
+        "{edit_err:#}"
+    );
+
+    // 4. Start `wait_for_watchers(30s)` (after draining the 1st inbox notification so it blocks on
+    // the active remote mesh watcher), then cancel via `flow.cancel_watcher` and verify IMMEDIATE wake!
+    let _drained = worker_a
+        .wait_for_watchers(lease_a.clone(), ctx_a.clone(), Duration::from_secs(2))
+        .await
+        .unwrap();
+    let wait_worker = worker_a.clone();
+    let wait_lease = lease_a.clone();
+    let wait_ctx = ctx_a.clone();
+    let wait_task = tokio::spawn(async move {
+        wait_worker
+            .wait_for_watchers(wait_lease, wait_ctx, Duration::from_secs(30))
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !wait_task.is_finished(),
+        "wait_for_watchers must stay waiting while remote mesh watcher is active"
+    );
+
+    let cancel_started = std::time::Instant::now();
+    rpc_a
+        .rpc(
+            "flow.cancel_watcher",
+            serde_json::json!({
+                "flow": flow_addr_json,
+                "id": watch_uuid,
+            }),
+        )
+        .await
+        .expect("flow.cancel_watcher must cancel remote mesh watcher");
+
+    let wait_result = tokio::time::timeout(Duration::from_secs(3), wait_task)
+        .await
+        .expect("cancelling remote mesh watcher must immediately wake wait_for_watchers")
+        .unwrap()
+        .unwrap();
+    assert_eq!(wait_result, 0);
+    assert!(
+        cancel_started.elapsed() < Duration::from_secs(3),
+        "wake latency was {:?}",
+        cancel_started.elapsed()
+    );
+
+    drop(worker_a);
+    drop(sess_a);
+    host_a_daemon.shutdown().await;
+    host_b_daemon.shutdown().await;
+}
+
+/// Batch D E2E #4: Non-transport RPC errors (`Flow not found` / `Terminal owner is unavailable` /
+/// closed remote flow) AND `AccessTarget::RemoteHost` grant revocation transition watchers cleanly
+/// to `SourceClosed`, emit `remote_watch_source_closed`, and NEVER invalidate the shared tunnel!
+#[tokio::test]
+async fn real_daemon_mesh_watch_non_transport_error_and_revocation_preserve_tunnel() {
+    use atman_runtime::{
+        remote_host::{
+            MeshFlowWatchEvent, MeshWatchTarget, MeshWatcherStatus, RegisterMeshWatcherArgs,
+            RemoteHostClient, list_remote_mesh_watchers, register_remote_mesh_watcher_async,
+        },
+        watch::Watch,
+    };
+
+    let remote = RealRemoteDaemon::start("mesh_nontransport").await;
+    let local = build_local_caller(eager_allow_trust()).await;
+    let (remote_sid, remote_fid, _remote_worker) =
+        launch_real_remote_flow(&remote, "Revocation Target").await;
+    drop(_remote_worker);
+    register_and_remember_peer(&local, &remote, "peer").await;
+
+    let local_sid = local.worker_a.address().session_id.0;
+    let local_fid = local.worker_a.address().instance_id.clone();
+    let session_dir = local.worker_a.session_storage_dir().unwrap();
+
+    // Part A: A persisted watcher targeting a nonexistent remote flow triggers a real JSON-RPC
+    // `-32000` application error from Host B. It must transition cleanly to `SourceClosed` WITHOUT
+    // calling `client.invalidate_tunnel()`!
+    let missing_sid = Uuid::now_v7();
+    let missing_iid = Uuid::now_v7();
+    let inv_before = RemoteHostClient::tunnel_invalidation_count_for(&remote.endpoint);
+    let missing_watch_id = register_remote_mesh_watcher_async(RegisterMeshWatcherArgs {
+        local_host: local._host.downgrade(),
+        local_recipient: local.worker_a.address().clone(),
+        session_storage_dir: session_dir.clone(),
+        entry: ConfiguredHostEntry {
+            alias: "peer".into(),
+            endpoint: remote.endpoint.clone(),
+            token_env: remote.token_env.clone(),
+            ..Default::default()
+        },
+        hosts_path: Some(local.hosts_path.clone()),
+        target: MeshWatchTarget::Flow {
+            session_id: missing_sid,
+            instance_id: missing_iid,
+            event: MeshFlowWatchEvent::FinalAnswer,
+        },
+        pattern: Some("ERR".into()),
+        once: false,
+        cooldown_ms: Some(100),
+        max_fires: None,
+        expires_at_unix_ms: None,
+        baseline_publication_id: None,
+        baseline_flow_revision: None,
+        baseline_flow_active: None,
+        baseline_active_turn: None,
+        baseline_terminal_revision: None,
+        baseline_terminal_lines: Vec::new(),
+        authorized_by_durable_grant: true,
+    })
+    .await
+    .unwrap();
+
+    let mut closed_cleanly = false;
+    for _ in 0..80 {
+        let recs = list_remote_mesh_watchers(&session_dir, local_fid.0.0, false);
+        if let Some(rec) = recs.iter().find(|r| r.watch_id == missing_watch_id)
+            && rec.status == MeshWatcherStatus::SourceClosed
+            && rec.last_error.is_some()
+        {
+            closed_cleanly = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        closed_cleanly,
+        "non-transport RPC error must transition watcher to SourceClosed with last_error"
+    );
+    assert_eq!(
+        RemoteHostClient::tunnel_invalidation_count_for(&remote.endpoint),
+        inv_before,
+        "non-transport RPC error must NEVER call invalidate_tunnel()"
+    );
+    let payloads_after_missing = received_watcher_payloads(&local.data_dir, local_sid, &local_fid);
+    assert!(
+        payloads_after_missing
+            .iter()
+            .any(|c| c["kind"] == "remote_watch_source_closed"),
+        "expected remote_watch_source_closed delivery, got {payloads_after_missing:?}"
+    );
+
+    // Part B: Verify `watch(event: "turn_completed", turn_id: <unrelated>)` does NOT false-fire
+    // when an unrelated turn completes, AND revoking the durable `RemoteHost("peer")` grant stops
+    // the active durable-grant-authorized watcher cleanly without invalidating the tunnel!
+    let unrelated_turn_target = Uuid::now_v7();
+    let handle = format!("peer:{remote_sid}/{}", remote_fid.0.0);
+    let reg_turn = Watch
+        .call(
+            ToolArgs {
+                positional: vec![],
+                named: [
+                    ("handle".into(), Value::Str(handle.clone())),
+                    ("event".into(), Value::Str("turn_completed".into())),
+                    (
+                        "turn_id".into(),
+                        Value::Str(unrelated_turn_target.to_string()),
+                    ),
+                    ("mode".into(), Value::Str("persist".into())),
+                    ("cooldown_ms".into(), Value::Int(100)),
+                ]
+                .into(),
+            },
+            &local.ctx,
+        )
+        .await
+        .unwrap()
+        .to_json()
+        .unwrap();
+    let turn_watch_id = Uuid::parse_str(
+        reg_turn["watcher_id"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("w_")
+            .unwrap(),
+    )
+    .unwrap();
+
+    // Run an UNRELATED turn on Host B -> must NOT trigger the `turn_id`-filtered watcher!
+    FlowInterject
+        .call(
+            ToolArgs {
+                positional: vec![],
+                named: [
+                    ("handle".into(), Value::Str(handle)),
+                    ("text".into(), Value::Str("unrelated turn".into())),
+                    ("watch_reply".into(), Value::Bool(false)),
+                ]
+                .into(),
+            },
+            &local.ctx,
+        )
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let after_unrelated = received_watcher_payloads(&local.data_dir, local_sid, &local_fid);
+    assert!(
+        !after_unrelated
+            .iter()
+            .any(|c| c["kind"] == "remote_watch_matched"),
+        "turn_completed(turn_id: X) must NOT false-fire on an unrelated turn: {after_unrelated:?}"
+    );
+
+    // Now revoke the durable `RemoteHost("peer")` grant on Host A!
+    let snap = local.sess_a.snapshot().await.unwrap();
+    let peer_grants: Vec<Uuid> = snap
+        .catalog
+        .access
+        .grants()
+        .filter(|g| !g.revoked && g.grant.target == AccessTarget::RemoteHost("peer".into()))
+        .map(|g| g.grant.id)
+        .collect();
+    assert!(!peer_grants.is_empty());
+    for gid in peer_grants {
+        let cur = local.sess_a.snapshot().await.unwrap().cursor;
+        local.sess_a.revoke_access(cur, gid).await.unwrap();
+    }
+
+    let mut revoked_closed = false;
+    for _ in 0..80 {
+        let recs = list_remote_mesh_watchers(&session_dir, local_fid.0.0, false);
+        if let Some(rec) = recs.iter().find(|r| r.watch_id == turn_watch_id)
+            && rec.status == MeshWatcherStatus::SourceClosed
+            && rec
+                .last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("revoked"))
+        {
+            revoked_closed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        revoked_closed,
+        "revoking AccessTarget::RemoteHost grant must stop durable-grant-authorized mesh watcher"
+    );
+    assert_eq!(
+        RemoteHostClient::tunnel_invalidation_count_for(&remote.endpoint),
+        inv_before,
+        "grant revocation must not invalidate the shared tunnel"
+    );
+
+    // Confirm a healthy RemoteHostClient still pings Host B without disruption.
+    let healthy_client = RemoteHostClient::connect(&ConfiguredHostEntry {
+        alias: "peer".into(),
+        endpoint: remote.endpoint.clone(),
+        token_env: remote.token_env.clone(),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    assert!(healthy_client.probe().await.ok);
+
+    remote.shutdown().await;
+}
+
+/// Batch D E2E #5 (Unix): Real cross-Host remote PTY terminal watching over `flow.terminals` and
+/// `flow.terminal_screen`: synchronous baseline suppresses pre-existing lines, complete viewport
+/// turnover sets `gap_detected: true`, and non-zero terminal exit delivers `exit_code` + `Exited`.
+#[cfg(unix)]
+#[tokio::test]
+async fn real_daemon_mesh_watch_remote_terminal_baseline_gap_and_nonzero_exit() {
+    use atman_runtime::{
+        remote_host::{MeshWatcherStatus, list_remote_mesh_watchers},
+        tools::term::{TermInput, TermSpawn},
+        watch::Watch,
+    };
+
+    let remote = RealRemoteDaemon::start("mesh_terminal").await;
+    let local = build_local_caller(eager_allow_trust()).await;
+    let (remote_sid, remote_fid, remote_worker) =
+        launch_real_remote_flow(&remote, "Remote PTY Host").await;
+    register_and_remember_peer(&local, &remote, "peer").await;
+
+    // Spawn a real 10x80 PTY shell owned by Host B's live FlowWorker via real `DispatchAll`!
+    let pty_workspace = tempfile::tempdir().unwrap();
+    let pty_session_dir = remote_worker.session_storage_dir().unwrap();
+    let pty_registry = ToolRegistry::new();
+    pty_registry.register(Arc::new(TermSpawn));
+    pty_registry.register(Arc::new(TermInput));
+    let pty_flow_registry = Arc::new(FlowRegistry::new());
+    let reckless = TrustConfig {
+        mode: TrustMode::Reckless,
+        ..Default::default()
+    };
+    let pty_identity = pty_flow_registry
+        .register_root(
+            remote_worker.context().id().to_string(),
+            RunId::now(),
+            EffectiveAuthority::root(&reckless, true, Some(pty_workspace.path().to_path_buf())),
+        )
+        .unwrap();
+    let pty_broker = PermissionBroker::shared(pty_flow_registry.clone());
+    let _pty_guard = pty_broker.register_client();
+    let mut pty_ctx = ToolCtx::new()
+        .with_term_registry(remote_worker.resources().terminals().clone())
+        .with_task_registry(remote_worker.resources().tasks().clone())
+        .with_session_dir(pty_session_dir)
+        .with_fs_access(atman_runtime::fs_access::FsAccessPolicy::workspace_write(
+            pty_workspace.path().to_path_buf(),
+        ));
+    pty_ctx.session_id = Some(remote_worker.context().id().to_string());
+    pty_ctx.flow_run_id = Some(pty_identity.run_id.clone());
+    pty_ctx.flow_identity = Some(pty_identity);
+    pty_ctx.flow_registry = Some(pty_flow_registry);
+    pty_ctx.registry = Some(Arc::new(pty_registry));
+    pty_ctx.permission_broker = Some(pty_broker);
+    pty_ctx.trust = Some(reckless);
+
+    let dispatch_pty = |id: &str, name: &str, input: Vec<(String, Value)>| {
+        let pty_ctx = pty_ctx.clone();
+        let id = id.to_owned();
+        let name = name.to_owned();
+        async move {
+            let uses = Value::List(vec![Value::Struct(vec![
+                ("id".into(), Value::Str(id)),
+                ("name".into(), Value::Str(name)),
+                ("intent".into(), Value::Str("drive remote PTY".into())),
+                ("input".into(), Value::Struct(input)),
+            ])]);
+            let Value::List(results) = DispatchAll
+                .call(
+                    ToolArgs {
+                        positional: vec![uses],
+                        named: Vec::new(),
+                    },
+                    &pty_ctx,
+                )
+                .await
+                .unwrap()
+            else {
+                panic!("expected DispatchAll list result");
+            };
+            let Value::Host(AtmanPayload::Message(msg)) = &results[0] else {
+                panic!("expected tool message");
+            };
+            let MessagePart::ToolResult {
+                is_error, content, ..
+            } = &msg.parts[0]
+            else {
+                panic!("expected ToolResult");
+            };
+            assert!(!is_error, "PTY tool failed: {content}");
+            serde_json::from_str::<serde_json::Value>(content).unwrap()
+        }
+    };
+
+    let spawned = dispatch_pty(
+        "pty_spawn",
+        "term.spawn",
+        vec![
+            ("cmd".into(), Value::Str("sh".into())),
+            ("rows".into(), Value::Int(10)),
+            ("cols".into(), Value::Int(80)),
+            (
+                "cwd".into(),
+                Value::Str(pty_workspace.path().to_string_lossy().into()),
+            ),
+        ],
+    )
+    .await;
+    let term_handle = spawned["handle"].as_str().unwrap().to_owned();
+
+    // Seed a pre-watch line containing `SENTINEL_ERR` BEFORE watch registration!
+    dispatch_pty(
+        "pty_seed",
+        "term.input",
+        vec![
+            ("handle".into(), Value::Str(term_handle.clone())),
+            (
+                "text".into(),
+                Value::Str("printf 'SENTINEL_ERR pre-baseline\\n'\n".into()),
+            ),
+        ],
+    )
+    .await;
+    // Deterministically wait for the remote PTY screen to render the pre-baseline line via real
+    // `flow.terminal_screen` RPC instead of relying on a blind sleep.
+    let remote_client = atman_runtime::remote_host::RemoteHostClient::connect(
+        &ConfiguredHostEntry {
+            alias: "peer".into(),
+            endpoint: remote.endpoint.clone(),
+            token_env: remote.token_env.clone(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let remote_terms = remote_client
+        .list_flow_terminals(remote_sid, remote_fid.0.0)
+        .await
+        .unwrap();
+    let term_task_id = remote_terms
+        .iter()
+        .find(|t| !t.finished)
+        .expect("remote terminal task must be listed")
+        .id;
+    let mut saw_pre_baseline = false;
+    for _ in 0..60 {
+        if let Ok(snap) = remote_client
+            .read_terminal_screen(remote_sid, remote_fid.0.0, term_task_id, None)
+            .await
+            && snap
+                .lines
+                .unwrap_or_default()
+                .iter()
+                .any(|line| line.contains("SENTINEL_ERR pre-baseline"))
+        {
+            saw_pre_baseline = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        saw_pre_baseline,
+        "pre-baseline output must appear on remote terminal screen before watch registration"
+    );
+
+    // Register remote terminal watch from Host A using `/term` handle syntax.
+    let term_watch_handle = format!("peer:{remote_sid}/{}/term", remote_fid.0.0);
+    let reg = Watch
+        .call(
+            ToolArgs {
+                positional: vec![],
+                named: [
+                    ("handle".into(), Value::Str(term_watch_handle)),
+                    ("pattern".into(), Value::Str("SENTINEL_ERR".into())),
+                    ("mode".into(), Value::Str("persist".into())),
+                    ("cooldown_ms".into(), Value::Int(150)),
+                ]
+                .into(),
+            },
+            &local.ctx,
+        )
+        .await
+        .unwrap()
+        .to_json()
+        .unwrap();
+    let watch_uuid = Uuid::parse_str(
+        reg["watcher_id"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("w_")
+            .unwrap(),
+    )
+    .unwrap();
+
+    let local_sid = local.worker_a.address().session_id.0;
+    let local_fid = local.worker_a.address().instance_id.clone();
+
+    // Synchronous baseline must suppress the pre-existing `SENTINEL_ERR pre-baseline`!
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(
+        received_watcher_payloads(&local.data_dir, local_sid, &local_fid).is_empty(),
+        "pre-existing remote terminal lines must not fire after synchronous baseline"
+    );
+
+    // Emit a 30-line burst in one atomic command on the 10-row PTY so the entire viewport turns
+    // over between polls -> must match `SENTINEL_ERR_AFTER_BURST` WITH `gap_detected: true`!
+    dispatch_pty(
+        "pty_burst",
+        "term.input",
+        vec![
+            ("handle".into(), Value::Str(term_handle.clone())),
+            (
+                "text".into(),
+                Value::Str(
+                    "awk 'BEGIN{for(i=1;i<=30;i++) print \"BURST_LINE_\" i; print \"SENTINEL_ERR_AFTER_BURST\"}'\n"
+                        .into(),
+                ),
+            ),
+        ],
+    )
+    .await;
+
+    let mut saw_gap_match = false;
+    for _ in 0..80 {
+        let payloads = received_watcher_payloads(&local.data_dir, local_sid, &local_fid);
+        if payloads.iter().any(|c| {
+            c["kind"] == "remote_watch_matched"
+                && c["source_kind"] == "terminal"
+                && c["gap_detected"] == true
+                && format!("{c}").contains("SENTINEL_ERR_AFTER_BURST")
+        }) {
+            saw_gap_match = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        saw_gap_match,
+        "complete remote terminal viewport turnover must deliver match with gap_detected=true; got: {:?}",
+        received_watcher_payloads(&local.data_dir, local_sid, &local_fid)
+    );
+
+    // Now exit the remote PTY with non-zero status 42 -> must deliver exit_code=42 and transition to Exited!
+    dispatch_pty(
+        "pty_exit",
+        "term.input",
+        vec![
+            ("handle".into(), Value::Str(term_handle)),
+            ("text".into(), Value::Str("exit 42\n".into())),
+        ],
+    )
+    .await;
+
+    let mut saw_nonzero_exit = false;
+    for _ in 0..80 {
+        let payloads = received_watcher_payloads(&local.data_dir, local_sid, &local_fid);
+        if payloads
+            .iter()
+            .any(|c| c["kind"] == "remote_watch_matched" && c["exit_code"] == 42)
+        {
+            saw_nonzero_exit = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        saw_nonzero_exit,
+        "remote terminal non-zero exit must deliver exit_code=42; got: {:?}",
+        received_watcher_payloads(&local.data_dir, local_sid, &local_fid)
+    );
+
+    let local_session_dir = local.worker_a.session_storage_dir().unwrap();
+    let mut saw_exited_status = false;
+    for _ in 0..40 {
+        let recs = list_remote_mesh_watchers(&local_session_dir, local_fid.0.0, false);
+        if recs
+            .iter()
+            .any(|r| r.watch_id == watch_uuid && r.status == MeshWatcherStatus::Exited)
+        {
+            saw_exited_status = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        saw_exited_status,
+        "remote terminal watcher must transition to MeshWatcherStatus::Exited after exit"
+    );
+
+    drop(remote_worker);
+    remote.shutdown().await;
+}

@@ -86,6 +86,7 @@ impl ToolDisplayMeta {
                     | "flow.crystallize"
                     | "memory.spec.read"
                     | "output.read"
+                    | "watch"
             )
             .then(|| input.clone())
         };

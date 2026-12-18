@@ -230,7 +230,7 @@ impl RuntimeHost {
             .unwrap()
             .is_empty()
     }
-    pub(crate) fn downgrade(&self) -> WeakRuntimeHost {
+    pub fn downgrade(&self) -> WeakRuntimeHost {
         WeakRuntimeHost(Arc::downgrade(&self.directory))
     }
     /// Identity of this live host generation, independent of durable journal receipts.

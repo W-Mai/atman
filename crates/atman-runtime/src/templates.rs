@@ -1614,4 +1614,144 @@ mod tests {
         );
         assert!(!rendered.contains("[\n"), "must not dump raw multi-line JSON array:\n{rendered}");
     }
+
+    #[test]
+    fn sentinel_at_parses_validates_read_only_tools_and_bounds_empty_retries() {
+        use atman_rt::ast::{Arg, Expr, Literal, Node, Stmt};
+        use std::sync::Arc;
+
+        let file = parse_file(SENTINEL_AT).expect("SENTINEL_AT must parse");
+        let entry = file
+            .flows
+            .iter()
+            .find(|f| f.name.name == "sentinel")
+            .expect("sentinel flow must exist");
+        assert!(
+            !crate::flow_authority::contract_allows_shell(entry.contract.as_ref()),
+            "sentinel.at must keep capabilities {{ shell: false }}"
+        );
+
+        let registry = crate::tool::ToolRegistry::new();
+        crate::tools::register_tier_zero(&registry);
+        crate::tools::register_flow_memory(&registry);
+        crate::tools::register_watch(&registry);
+        crate::tools::register_preview(&registry, Default::default());
+        registry.register(Arc::new(crate::tools::task_ops::TaskList));
+        registry.register(Arc::new(crate::tools::task_ops::TaskKill));
+
+        crate::validate::validate(entry, &registry)
+            .expect("SENTINEL_AT must pass runtime validation");
+        let lint_hits = atman_rt::lint::lint_file(&file);
+        assert!(
+            lint_hits.is_empty(),
+            "SENTINEL_AT must pass lint_file cleanly: {lint_hits:?}"
+        );
+
+        let loop_body = entry
+            .body
+            .iter()
+            .find_map(|stmt| match stmt {
+                Stmt::Loop { body } => Some(body),
+                _ => None,
+            })
+            .expect("sentinel flow must have a loop");
+        let call_args = loop_body
+            .iter()
+            .find_map(|stmt| match stmt {
+                Stmt::Bind {
+                    value: Expr::Node(Node::ToolCall { path, args }),
+                    ..
+                } if path
+                    .iter()
+                    .map(|part| part.name.as_str())
+                    .eq(["llm", "call"]) =>
+                {
+                    Some(args)
+                }
+                _ => None,
+            })
+            .expect("sentinel loop must call llm.call");
+        let Expr::List(tools) = call_args
+            .iter()
+            .find_map(|arg| match arg {
+                Arg::Named { name, value } if name.name == "tools" => Some(value),
+                _ => None,
+            })
+            .expect("sentinel llm.call must declare explicit tools list")
+        else {
+            panic!("sentinel tools argument must be a list literal");
+        };
+
+        let mut declared = Vec::new();
+        for item in tools {
+            let Expr::Literal(Literal::Str(name)) = item else {
+                panic!("sentinel tools must be explicit string literals");
+            };
+            let tool = registry
+                .get(name)
+                .unwrap_or_else(|| panic!("sentinel declared unknown tool `{name}`"));
+            assert_ne!(
+                tool.tier(),
+                crate::tool::Tier::Four,
+                "sentinel tool `{name}` must be allowed under shell: false (not Tier::Four)"
+            );
+            assert!(
+                matches!(tool.tier(), crate::tool::Tier::Zero | crate::tool::Tier::One),
+                "sentinel tool `{name}` must stay read-only (Tier::Zero or Tier::One), got {:?}",
+                tool.tier()
+            );
+            declared.push(name.as_str());
+        }
+
+        for required in [
+            "fs.read",
+            "fs.list",
+            "fs.grep",
+            "output.read",
+            "git.status",
+            "git.diff",
+            "git.log",
+            "git.show",
+            "host.list",
+            "flow.sessions",
+            "flow.instances",
+            "flow.status",
+            "flow.output",
+            "flow.result",
+            "memory.goal.get",
+            "memory.history.read",
+            "memory.history.search",
+            "memory.history.count",
+            "memory.recent_turns",
+            "plan.read",
+            "task.list",
+            "watcher.list",
+            "preview.push",
+            "final.answer",
+        ] {
+            assert!(
+                declared.contains(&required),
+                "sentinel.at must declare read-only tool `{required}`"
+            );
+        }
+        for forbidden in [
+            "bash.spawn",
+            "term.spawn",
+            "fs.write",
+            "fs.edit",
+            "git.commit",
+            "flow.interject",
+            "workspace.offload",
+        ] {
+            assert!(
+                !declared.contains(&forbidden),
+                "sentinel.at must not declare mutating tool `{forbidden}`"
+            );
+        }
+
+        // Empty-response retry loop must be bounded with an explicit fallback return.
+        assert!(SENTINEL_AT.contains("empty_retries = empty_retries + 1"));
+        assert!(SENTINEL_AT.contains("when empty_retries > 4"));
+        assert!(SENTINEL_AT.contains("consecutive empty model responses"));
+    }
 }

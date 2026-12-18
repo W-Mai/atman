@@ -493,8 +493,9 @@ fn observe_document_history(ui: &UiState, handle: &TuiHandle) {
 }
 
 /// Mirror newly completed cross-session `flow.interject` / `flow.open` tool calls and
-/// `remote_final_answer` reply arrivals into the left `ProjectSidebar` so remote hosts refresh
-/// their session lists and show live `Running` / `Completed` status markers without manual `R`.
+/// remote watcher/reply deliveries into the left `ProjectSidebar` and top-right toast alerts
+/// so remote hosts refresh their session lists and surface live alerts without manual `R`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct RemoteSidebarAction {
     host: String,
     session_id: Option<uuid::Uuid>,
@@ -503,15 +504,261 @@ struct RemoteSidebarAction {
     refresh_directory: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RemoteDeliveryToast {
+    message: String,
+    level: crate::app::NoteLevel,
+    duration: std::time::Duration,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RemoteDeliveryAlert {
+    toast: Option<RemoteDeliveryToast>,
+    sidebar: Option<RemoteSidebarAction>,
+}
+
+fn classify_remote_delivery_alert(item: &crate::app::OutputItem) -> Option<RemoteDeliveryAlert> {
+    use crate::app::{NoteLevel, OutputItem, RemoteDeliveryEvent};
+    use std::time::Duration;
+
+    match item {
+        OutputItem::Delivery {
+            remote: Some(meta), ..
+        } => {
+            let host = meta.host.trim().trim_start_matches('@');
+            let host_label = if host.is_empty() {
+                "remote host".to_owned()
+            } else {
+                format!("@{host}")
+            };
+            match &meta.event {
+                RemoteDeliveryEvent::WatchMatched {
+                    source_kind,
+                    merged_count,
+                    exit_code,
+                    gap_detected,
+                } => {
+                    let source_word = match source_kind.as_str() {
+                        "terminal" => "terminal ",
+                        "flow" => "flow ",
+                        _ => "",
+                    };
+                    let mut parts = vec![format!("Remote {source_word}watch matched on {host_label}")];
+                    if *merged_count > 1 {
+                        parts.push(format!("×{merged_count} coalesced"));
+                    }
+                    if let Some(code) = exit_code {
+                        parts.push(format!("exit {code}"));
+                    }
+                    if *gap_detected {
+                        parts.push("gap detected".to_owned());
+                    }
+                    let (level, duration) = if exit_code.is_some_and(|code| code != 0) {
+                        (NoteLevel::Error, Duration::from_secs(7))
+                    } else if *gap_detected {
+                        (NoteLevel::Warn, Duration::from_secs(7))
+                    } else {
+                        (NoteLevel::Info, Duration::from_secs(5))
+                    };
+                    Some(RemoteDeliveryAlert {
+                        toast: Some(RemoteDeliveryToast {
+                            message: parts.join(" · "),
+                            level,
+                            duration,
+                        }),
+                        sidebar: (!host.is_empty()).then(|| RemoteSidebarAction {
+                            host: host.to_owned(),
+                            session_id: meta.session_id,
+                            running: false,
+                            completed: true,
+                            refresh_directory: false,
+                        }),
+                    })
+                }
+                RemoteDeliveryEvent::WatchExpired => Some(RemoteDeliveryAlert {
+                    toast: Some(RemoteDeliveryToast {
+                        message: format!("Remote watch expired on {host_label}"),
+                        level: NoteLevel::Info,
+                        duration: Duration::from_secs(5),
+                    }),
+                    sidebar: None,
+                }),
+                RemoteDeliveryEvent::WatchSourceClosed { reason } => {
+                    let clean_reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let bounded_reason = if clean_reason.chars().count() > 96 {
+                        format!("{}…", clean_reason.chars().take(96).collect::<String>())
+                    } else {
+                        clean_reason
+                    };
+                    let message = if bounded_reason.is_empty() {
+                        format!("Remote watch source closed on {host_label}")
+                    } else {
+                        format!("Remote watch closed on {host_label}: {bounded_reason}")
+                    };
+                    Some(RemoteDeliveryAlert {
+                        toast: Some(RemoteDeliveryToast {
+                            message,
+                            level: NoteLevel::Warn,
+                            duration: Duration::from_secs(6),
+                        }),
+                        sidebar: (!host.is_empty()).then(|| RemoteSidebarAction {
+                            host: host.to_owned(),
+                            session_id: meta.session_id,
+                            running: false,
+                            completed: false,
+                            refresh_directory: true,
+                        }),
+                    })
+                }
+                RemoteDeliveryEvent::FinalAnswer => Some(RemoteDeliveryAlert {
+                    toast: Some(RemoteDeliveryToast {
+                        message: format!("Remote reply received from {host_label}"),
+                        level: NoteLevel::Success,
+                        duration: Duration::from_secs(5),
+                    }),
+                    sidebar: (!host.is_empty()).then(|| RemoteSidebarAction {
+                        host: host.to_owned(),
+                        session_id: meta.session_id,
+                        running: false,
+                        completed: true,
+                        refresh_directory: false,
+                    }),
+                }),
+                RemoteDeliveryEvent::InteractionWaiting => Some(RemoteDeliveryAlert {
+                    toast: Some(RemoteDeliveryToast {
+                        message: format!(
+                            "Host {host_label} session is waiting for approval or input"
+                        ),
+                        level: NoteLevel::Warn,
+                        duration: Duration::from_secs(6),
+                    }),
+                    sidebar: (!host.is_empty()).then(|| RemoteSidebarAction {
+                        host: host.to_owned(),
+                        session_id: meta.session_id,
+                        running: true,
+                        completed: false,
+                        refresh_directory: true,
+                    }),
+                }),
+            }
+        }
+        OutputItem::Interjection { text, .. } => {
+            let is_final = text.contains("remote_final_answer");
+            let is_waiting = !is_final && text.contains("remote_interaction_waiting");
+            if !is_final && !is_waiting {
+                return None;
+            }
+            let (host, sid) = parse_remote_reply_target(text)?;
+            let toast = if is_waiting {
+                Some(RemoteDeliveryToast {
+                    message: format!("Host @{host} session is waiting for approval or input"),
+                    level: NoteLevel::Warn,
+                    duration: Duration::from_secs(6),
+                })
+            } else {
+                Some(RemoteDeliveryToast {
+                    message: format!("Remote reply received from @{host}"),
+                    level: NoteLevel::Success,
+                    duration: Duration::from_secs(5),
+                })
+            };
+            Some(RemoteDeliveryAlert {
+                toast,
+                sidebar: Some(RemoteSidebarAction {
+                    host,
+                    session_id: Some(sid),
+                    running: is_waiting,
+                    completed: is_final,
+                    refresh_directory: is_waiting,
+                }),
+            })
+        }
+        _ => None,
+    }
+}
+
+fn delivery_event_key(
+    revisions: &[crate::app::OutputRevision],
+    item_idx: usize,
+    label: &str,
+    time: &str,
+    body_len: usize,
+) -> String {
+    let stable_id = revisions
+        .get(item_idx)
+        .map(|rev| rev.id)
+        .unwrap_or(item_idx as u64);
+    format!("delivery:{stable_id}:{label}:{time}:{body_len}")
+}
+
+fn interjection_event_key(
+    revisions: &[crate::app::OutputRevision],
+    item_idx: usize,
+    text_len: usize,
+) -> String {
+    let stable_id = revisions
+        .get(item_idx)
+        .map(|rev| rev.id)
+        .unwrap_or(item_idx as u64);
+    format!("reply:{stable_id}:{text_len}")
+}
+
+/// Silently record all currently loaded cross-session calls and remote deliveries as observed
+/// without firing toasts or sidebar refreshes (used after prepending older history pages).
+fn seed_cross_session_events(app: &mut crate::app::AppState) {
+    let revisions = app.items.revisions();
+    for (item_idx, item) in app.items.iter().enumerate() {
+        match item {
+            crate::app::OutputItem::ToolDispatch { calls } => {
+                for call in calls {
+                    if call.status != crate::app::ToolCallStatus::Ok {
+                        continue;
+                    }
+                    let (tool, _) = crate::history::presented_tool_use(&call.tool, &call.input);
+                    if tool == "flow.crystallize" {
+                        app.observed_cross_session_events
+                            .insert(format!("crystallize:{}", call.id));
+                    } else if tool == "flow.interject" || tool == "flow.open" {
+                        app.observed_cross_session_events
+                            .insert(format!("call:{}", call.id));
+                    }
+                }
+            }
+            crate::app::OutputItem::Delivery {
+                label, time, body, ..
+            } => {
+                if classify_remote_delivery_alert(item).is_some() {
+                    app.observed_cross_session_events.insert(delivery_event_key(
+                        revisions,
+                        item_idx,
+                        label,
+                        time,
+                        body.len(),
+                    ));
+                }
+            }
+            crate::app::OutputItem::Interjection { text, .. } => {
+                if classify_remote_delivery_alert(item).is_some() {
+                    app.observed_cross_session_events
+                        .insert(interjection_event_key(revisions, item_idx, text.len()));
+                }
+            }
+            _ => {}
+        }
+    }
+    app.cross_session_events_seeded = true;
+}
+
 fn sync_cross_session_sidebar_activity(
     app: &mut crate::app::AppState,
     control_tx: Option<&crate::ControlSender>,
 ) {
     let seeding = !app.cross_session_events_seeded;
     let mut actions: Vec<RemoteSidebarAction> = Vec::new();
-    let mut waiting_toasts: Vec<String> = Vec::new();
+    let mut toasts: Vec<RemoteDeliveryToast> = Vec::new();
     let mut local_refresh = false;
     let mut refresh_slash_commands = false;
+    let revisions = app.items.revisions();
 
     for (item_idx, item) in app.items.iter().enumerate() {
         match item {
@@ -577,29 +824,36 @@ fn sync_cross_session_sidebar_activity(
                     }
                 }
             }
-            crate::app::OutputItem::Interjection { text, .. } => {
-                let is_final = text.contains("remote_final_answer");
-                let is_waiting = !is_final && text.contains("remote_interaction_waiting");
-                if !is_final && !is_waiting {
+            crate::app::OutputItem::Delivery {
+                label, time, body, ..
+            } => {
+                let Some(alert) = classify_remote_delivery_alert(item) else {
                     continue;
-                }
-                let key = format!("reply:{item_idx}:{}", text.len());
+                };
+                let key = delivery_event_key(revisions, item_idx, label, time, body.len());
                 if !app.observed_cross_session_events.insert(key) || seeding {
                     continue;
                 }
-                if let Some((host, sid)) = parse_remote_reply_target(text) {
-                    if is_waiting {
-                        waiting_toasts.push(format!(
-                            "Host {host} session is waiting for approval or input"
-                        ));
-                    }
-                    actions.push(RemoteSidebarAction {
-                        host,
-                        session_id: Some(sid),
-                        running: is_waiting,
-                        completed: is_final,
-                        refresh_directory: is_waiting,
-                    });
+                if let Some(toast) = alert.toast {
+                    toasts.push(toast);
+                }
+                if let Some(action) = alert.sidebar {
+                    actions.push(action);
+                }
+            }
+            crate::app::OutputItem::Interjection { text, .. } => {
+                let Some(alert) = classify_remote_delivery_alert(item) else {
+                    continue;
+                };
+                let key = interjection_event_key(revisions, item_idx, text.len());
+                if !app.observed_cross_session_events.insert(key) || seeding {
+                    continue;
+                }
+                if let Some(toast) = alert.toast {
+                    toasts.push(toast);
+                }
+                if let Some(action) = alert.sidebar {
+                    actions.push(action);
                 }
             }
             _ => {}
@@ -610,11 +864,11 @@ fn sync_cross_session_sidebar_activity(
         app.mark_flow_names_dirty();
         app.refresh_flow_names();
     }
-    for msg in waiting_toasts {
+    for toast in toasts {
         app.push_toast(
-            msg,
-            crate::app::NoteLevel::Warn,
-            std::time::Duration::from_secs(6),
+            toast.message,
+            toast.level,
+            toast.duration,
             crate::app::ToastPosition::TopRight,
         );
     }
@@ -2736,6 +2990,7 @@ fn apply_view_command(
             };
             match installed {
                 Ok(true) => {
+                    seed_cross_session_events(&mut app.app);
                     app.app.hovered_thinking_idx = None;
                     app.app.hovered_output_node = None;
                     app.app.items_version = app.app.items_version.wrapping_add(1);
@@ -9231,6 +9486,184 @@ mod tests {
         assert_eq!(
             app.wm.modals.onboarding.step,
             crate::onboarding::OnboardingStep::ProviderSelect
+        );
+    }
+
+    #[test]
+    fn delivery_items_trigger_top_right_toasts_and_deduplicate_without_replay_spam() {
+        let remote_sid = uuid::Uuid::now_v7();
+        let remote_iid = uuid::Uuid::now_v7();
+        let task_id = uuid::Uuid::now_v7();
+        let flow_handle = format!("gpu-box:{remote_sid}/{remote_iid}");
+        let term_handle = format!("gpu-box:{remote_sid}/{remote_iid}/term/{task_id}");
+
+        let make_delivery = |content: serde_json::Value| {
+            let envelope = format!(
+                "Runtime inbox delivery.\n{}",
+                serde_json::json!({
+                    "accepted_at": "2026-12-18T12:00:00Z",
+                    "request": {
+                        "payload": {
+                            "kind": "watcher",
+                            "data": {
+                                "source": {
+                                    "flow": {
+                                        "session_id": remote_sid,
+                                        "instance_id": remote_iid,
+                                    }
+                                },
+                                "content": content,
+                            }
+                        }
+                    }
+                })
+            );
+            crate::history::delivery::native_delivery_item(&envelope)
+                .expect("native watcher delivery card")
+        };
+
+        // Pure classifier tests for all five remote watcher delivery kinds.
+        let matched = make_delivery(serde_json::json!({
+            "kind": "remote_watch_matched",
+            "host": "gpu-box",
+            "handle": term_handle,
+            "source_kind": "terminal",
+            "pattern": "PANIC",
+            "merged_count": 3,
+            "matches": ["PANIC: OOM"],
+            "exit_code": 42,
+            "gap_detected": true,
+            "fire_sequence": 1,
+        }));
+        let alert = classify_remote_delivery_alert(&matched).expect("matched alert");
+        let toast = alert.toast.expect("matched toast");
+        assert_eq!(toast.level, app::NoteLevel::Error);
+        assert!(toast.message.contains("@gpu-box"));
+        assert!(toast.message.contains("×3 coalesced"));
+        assert!(toast.message.contains("exit 42"));
+        assert!(toast.message.contains("gap detected"));
+        let sidebar = alert.sidebar.expect("matched sidebar action");
+        assert_eq!(sidebar.host, "gpu-box");
+        assert_eq!(sidebar.session_id, Some(remote_sid));
+        assert!(sidebar.completed);
+
+        let expired = make_delivery(serde_json::json!({
+            "kind": "remote_watch_expired",
+            "host": "gpu-box",
+            "handle": term_handle,
+            "pattern": "DONE",
+        }));
+        let expired_alert = classify_remote_delivery_alert(&expired).expect("expired alert");
+        let expired_toast = expired_alert.toast.expect("expired toast");
+        assert_eq!(expired_toast.level, app::NoteLevel::Info);
+        assert!(expired_toast.message.contains("@gpu-box"));
+        assert!(expired_toast.message.contains("expired"));
+
+        let closed = make_delivery(serde_json::json!({
+            "kind": "remote_watch_source_closed",
+            "event": "remote_watch_source_closed",
+            "host": "gpu-box",
+            "handle": term_handle,
+            "target": term_handle,
+            "source_kind": "terminal",
+            "reason": "Terminal owner is unavailable",
+        }));
+        let closed_alert = classify_remote_delivery_alert(&closed).expect("closed alert");
+        let closed_toast = closed_alert.toast.expect("closed toast");
+        assert_eq!(closed_toast.level, app::NoteLevel::Warn);
+        assert!(closed_toast.message.contains("@gpu-box"));
+        assert!(closed_toast.message.contains("Terminal owner is unavailable"));
+        assert!(closed_alert.sidebar.expect("closed sidebar").refresh_directory);
+
+        let reply = make_delivery(serde_json::json!({
+            "kind": "remote_final_answer",
+            "host": "gpu-box",
+            "handle": flow_handle,
+            "answer": "All tests passed.",
+        }));
+        let reply_alert = classify_remote_delivery_alert(&reply).expect("reply alert");
+        let reply_toast = reply_alert.toast.expect("reply toast");
+        assert_eq!(reply_toast.level, app::NoteLevel::Success);
+        assert!(reply_toast.message.contains("@gpu-box"));
+        let reply_sidebar = reply_alert.sidebar.expect("reply sidebar");
+        assert_eq!(reply_sidebar.session_id, Some(remote_sid));
+        assert!(reply_sidebar.completed);
+
+        let waiting = make_delivery(serde_json::json!({
+            "kind": "remote_interaction_waiting",
+            "host": "gpu-box",
+            "handle": flow_handle,
+            "approvals": [{"id": "0194f2c1-0000-7000-8000-000000000011", "tool": "bash.spawn"}],
+            "waiting_forms": [],
+            "hint": "Waiting for approval.",
+        }));
+        let waiting_alert = classify_remote_delivery_alert(&waiting).expect("waiting alert");
+        let waiting_toast = waiting_alert.toast.expect("waiting toast");
+        assert_eq!(waiting_toast.level, app::NoteLevel::Warn);
+        assert!(waiting_toast.message.contains("@gpu-box"));
+        assert!(waiting_toast.message.contains("waiting for approval or input"));
+        let waiting_sidebar = waiting_alert.sidebar.expect("waiting sidebar");
+        assert_eq!(waiting_sidebar.session_id, Some(remote_sid));
+        assert!(waiting_sidebar.running);
+        assert!(waiting_sidebar.refresh_directory);
+
+        // End-to-end seeding + live arrival + dedup via sync_cross_session_sidebar_activity:
+        let mut state = AppState::new("session".into(), None);
+        // Existing replayed history item should be seeded silently without spamming toasts.
+        state.items.push(reply);
+        sync_cross_session_sidebar_activity(&mut state, None);
+        assert!(state.toasts.is_empty(), "history replay must not spam toasts");
+
+        // Newly arrived deliveries fire top-right toasts once, and re-syncing does not duplicate them.
+        state.items.push(matched);
+        state.items.push(expired);
+        state.items.push(closed);
+        state.items.push(waiting);
+        sync_cross_session_sidebar_activity(&mut state, None);
+        assert_eq!(state.toasts.len(), 4);
+        assert!(
+            state
+                .toasts
+                .iter()
+                .all(|t| t.position == app::ToastPosition::TopRight)
+        );
+        sync_cross_session_sidebar_activity(&mut state, None);
+        assert_eq!(
+            state.toasts.len(),
+            4,
+            "re-running sync on identical items must not duplicate toasts"
+        );
+
+        // Shifting indices (e.g. removing or inserting an earlier item) keeps stable revision IDs
+        // and must NOT re-fire duplicate toasts for already-observed deliveries.
+        state.items.remove(0);
+        sync_cross_session_sidebar_activity(&mut state, None);
+        assert_eq!(
+            state.toasts.len(),
+            4,
+            "index shift must not re-fire toasts for previously observed deliveries"
+        );
+
+        // Loading an earlier conversation page seeds older deliveries silently without firing toasts.
+        let earlier_delivery = make_delivery(serde_json::json!({
+            "kind": "remote_watch_matched",
+            "host": "gpu-box",
+            "handle": term_handle,
+            "source_kind": "terminal",
+            "pattern": "OLD",
+            "merged_count": 1,
+            "matches": ["OLD log line"],
+            "exit_code": null,
+            "gap_detected": false,
+            "fire_sequence": 1,
+        }));
+        state.items.push(earlier_delivery);
+        seed_cross_session_events(&mut state);
+        sync_cross_session_sidebar_activity(&mut state, None);
+        assert_eq!(
+            state.toasts.len(),
+            4,
+            "seeded earlier-page deliveries must not emit live toasts"
         );
     }
 }

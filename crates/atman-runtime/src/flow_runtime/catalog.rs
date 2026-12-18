@@ -108,6 +108,36 @@ impl SessionCatalog {
         self.data_dir.as_deref()
     }
 
+    /// Resolve a Session's storage directory without acquiring execution or writer locks.
+    pub fn session_storage_dir(&self, session_id: Uuid) -> Option<PathBuf> {
+        self.host
+            .as_ref()
+            .and_then(|host| host.session_storage_dir(session_id))
+            .or_else(|| {
+                self.data_dir.as_ref().map(|data| {
+                    data.join("runtime-v1")
+                        .join("sessions")
+                        .join(session_id.to_string())
+                })
+            })
+    }
+
+    /// Read persisted cross-Host mesh watchers owned by `owner` without opening execution owners.
+    pub async fn remote_mesh_watchers(
+        &self,
+        owner: &FlowRef,
+    ) -> Vec<crate::remote_host::PersistedMeshWatcher> {
+        let Some(session_dir) = self.session_storage_dir(owner.session_id.0) else {
+            return Vec::new();
+        };
+        crate::remote_host::list_remote_mesh_watchers_async(
+            session_dir,
+            owner.instance_id.0.0,
+            false,
+        )
+        .await
+    }
+
     pub async fn ids(&self) -> io::Result<Vec<Uuid>> {
         let mut ids = match self.data_dir.clone() {
             Some(data) => crate::read_work::capture(move || RuntimeStore::session_ids(&data))

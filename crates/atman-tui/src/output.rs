@@ -3906,12 +3906,14 @@ pub fn render_item(item: &OutputItem, ctx: &RenderCtx<'_>) -> Vec<Line<'static>>
             time,
             body,
             disclosure,
-        } => render_delivery(
+            remote,
+        } => render_delivery_with_remote(
             *kind,
             label,
             time,
             body,
             *disclosure,
+            remote.as_ref(),
             ctx.panel_width,
             ctx.hovered_thinking_idx.is_some(),
         ),
@@ -4054,6 +4056,10 @@ fn preferred_tool_input_fields(tool: &str) -> &'static [&'static str] {
         &["name", "scope"]
     } else if tool == "workspace.offload" {
         &["host", "command"]
+    } else if tool == "watch" {
+        &["handle", "host", "pattern", "event", "source"]
+    } else if tool == "watcher.unwatch" {
+        &["watcher_id"]
     } else if tool.starts_with("flow.") || tool.starts_with("agent.") {
         &["goal", "handle", "flow", "name"]
     } else if tool.starts_with("web.") || tool.starts_with("search.") {
@@ -4280,6 +4286,54 @@ fn fallback_tool_call_intent(call: &ToolCallView) -> Option<String> {
                 (None, None) => "offload".into(),
             }
         }
+        "watch" => {
+            let draft = call.draft_preview.arguments();
+            let draft_field = |key: &str| {
+                (!tool_input::draft_names_secret(draft))
+                    .then(|| decode_partial_json_string(draft, key))
+                    .flatten()
+                    .map(|v| crate::history::summary::url_safe_text(&v))
+            };
+            let field = |key: &str| {
+                input
+                    .get(key)
+                    .and_then(scalar_preview)
+                    .or_else(|| draft_field(key))
+                    .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .filter(|s| !s.is_empty())
+            };
+            let host = field("host").filter(|h| !h.eq_ignore_ascii_case("local"));
+            let handle = field("handle");
+            let pattern = field("pattern");
+            let event = field("event");
+            let target_label = if let Some(h) = host {
+                format!("@{}", h.trim_start_matches('@'))
+            } else if let Some(raw) = handle {
+                let stripped = raw.trim_start_matches('@');
+                if let Some((prefix, _)) = stripped.split_once(':')
+                    && !prefix.is_empty()
+                    && !prefix.eq_ignore_ascii_case("local")
+                {
+                    format!("@{prefix}")
+                } else {
+                    raw
+                }
+            } else {
+                String::new()
+            };
+            match (target_label.is_empty(), pattern, event) {
+                (false, Some(pat), _) => format!("watch {target_label} /{pat}/"),
+                (false, None, Some(evt)) => format!("watch {target_label} ({evt})"),
+                (false, None, None) => format!("watch {target_label}"),
+                (true, Some(pat), _) => format!("watch /{pat}/"),
+                (true, None, _) => "watch".into(),
+            }
+        }
+        "watcher.list" => "list watchers".into(),
+        "watcher.unwatch" => target.map_or_else(
+            || "cancel watcher".into(),
+            |id| format!("cancel watcher {id}"),
+        ),
         tool => tool
             .rsplit_once('.')
             .map(|(_, action)| action.replace('_', " "))
@@ -15854,6 +15908,52 @@ mod tests {
     }
 
     #[test]
+    fn watch_tools_fallback_intent_and_preferred_fields_handle_dotless_and_remote_handles() {
+        assert_eq!(
+            preferred_tool_input_fields("watch"),
+            &["handle", "host", "pattern", "event", "source"]
+        );
+        assert_eq!(
+            preferred_tool_input_fields("watcher.unwatch"),
+            &["watcher_id"]
+        );
+        let remote_watch = call_of(
+            "watch",
+            serde_json::json!({
+                "handle": "gpu-box:11111111/22222222/term/33333333",
+                "pattern": "PANIC"
+            }),
+        );
+        assert_eq!(
+            fallback_tool_call_intent(&remote_watch).as_deref(),
+            Some("watch @gpu-box /PANIC/")
+        );
+        let local_watch = call_of(
+            "watch",
+            serde_json::json!({
+                "handle": "b3",
+                "pattern": "READY"
+            }),
+        );
+        assert_eq!(
+            fallback_tool_call_intent(&local_watch).as_deref(),
+            Some("watch b3 /READY/")
+        );
+        let bare_watch = call_of("watch", serde_json::json!({}));
+        assert_eq!(fallback_tool_call_intent(&bare_watch).as_deref(), Some("watch"));
+        let list_call = call_of("watcher.list", serde_json::json!({}));
+        assert_eq!(
+            fallback_tool_call_intent(&list_call).as_deref(),
+            Some("list watchers")
+        );
+        let unwatch_call = call_of("watcher.unwatch", serde_json::json!({ "watcher_id": "w_1234" }));
+        assert_eq!(
+            fallback_tool_call_intent(&unwatch_call).as_deref(),
+            Some("cancel watcher w_1234")
+        );
+    }
+
+    #[test]
     fn result_card_keeps_the_input_rows_above_it() {
         let input = serde_json::json!({"message": "fix the build", "spawn_token": "tok_s3cr3t"});
         let meta = crate::history::ToolDisplayMeta::from_tool_use("git.commit", &input, None);
@@ -16107,6 +16207,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
 fn render_delivery(
     kind: DeliveryKind,
     label: &str,
@@ -16116,19 +16217,52 @@ fn render_delivery(
     panel_width: u16,
     hovered: bool,
 ) -> Vec<Line<'static>> {
+    render_delivery_with_remote(kind, label, time, body, disclosure, None, panel_width, hovered)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_delivery_with_remote(
+    kind: DeliveryKind,
+    label: &str,
+    time: &str,
+    body: &str,
+    disclosure: Disclosure,
+    remote: Option<&crate::app::RemoteDeliveryMeta>,
+    panel_width: u16,
+    hovered: bool,
+) -> Vec<Line<'static>> {
+    use crate::app::RemoteDeliveryEvent;
+
     let t = crate::theme::theme();
     let bg: Color = if hovered {
         t.work_hover_bg.into()
     } else {
         t.work_bg.into()
     };
+    let glyph_fg: Color = match (kind, remote.map(|meta| &meta.event)) {
+        (DeliveryKind::Child, _) => t.success.into(),
+        (_, Some(RemoteDeliveryEvent::WatchMatched { exit_code: Some(code), .. }))
+            if *code != 0 =>
+        {
+            t.error.into()
+        }
+        (
+            _,
+            Some(
+                RemoteDeliveryEvent::WatchMatched {
+                    gap_detected: true, ..
+                }
+                | RemoteDeliveryEvent::WatchSourceClosed { .. }
+                | RemoteDeliveryEvent::InteractionWaiting,
+            ),
+        ) => t.warn.into(),
+        (_, Some(RemoteDeliveryEvent::WatchExpired)) => t.work_meta_fg.into(),
+        (DeliveryKind::Watcher | DeliveryKind::Process | DeliveryKind::Preview, _) => {
+            t.accent.into()
+        }
+    };
     let glyph_style = Style::default()
-        .fg(match kind {
-            DeliveryKind::Child => t.success.into(),
-            DeliveryKind::Watcher | DeliveryKind::Process | DeliveryKind::Preview => {
-                t.accent.into()
-            }
-        })
+        .fg(glyph_fg)
         .bg(bg)
         .add_modifier(Modifier::BOLD);
     let glyph = match kind {
@@ -16139,23 +16273,46 @@ fn render_delivery(
         .fg(t.work_meta_fg.into())
         .bg(bg)
         .add_modifier(Modifier::DIM);
+    let title_style = Style::default().fg(t.work_title_fg.into()).bg(bg);
+    let mut header_prefix = vec![Span::styled(format!("{glyph}{DOCUMENT_PAD}"), glyph_style)];
+    if remote.is_some() {
+        for (idx, part) in label.split(" · ").enumerate() {
+            if idx > 0 {
+                header_prefix.push(Span::styled(" · ", hint_style));
+            }
+            let part_style = if part == "exit 0" {
+                Style::default().fg(t.success.into()).bg(bg)
+            } else if part.starts_with("exit ") {
+                Style::default()
+                    .fg(t.error.into())
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD)
+            } else if part.contains("gap detected") {
+                Style::default()
+                    .fg(t.warn.into())
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD)
+            } else if part.starts_with('×') || part.starts_with('@') {
+                Style::default().fg(t.accent.into()).bg(bg)
+            } else {
+                title_style
+            };
+            header_prefix.push(Span::styled(part.to_owned(), part_style));
+        }
+    } else {
+        header_prefix.push(Span::styled(label.to_owned(), title_style));
+    }
     render_markdown_disclosure(MarkdownDisclosureRender {
         text: &crate::history::delivery_markdown(kind, body),
         disclosure,
-        header_prefix: vec![
-            Span::styled(format!("{glyph}{DOCUMENT_PAD}"), glyph_style),
-            Span::styled(
-                label.to_owned(),
-                Style::default().fg(t.work_title_fg.into()).bg(bg),
-            ),
-        ],
+        header_prefix,
         header_right: if time.is_empty() {
             Vec::new()
         } else {
             vec![Span::styled(time.to_owned(), hint_style)]
         },
         bg,
-        body_style: Style::default().fg(t.work_title_fg.into()).bg(bg),
+        body_style: title_style,
         hint_style,
         panel_width,
     })
