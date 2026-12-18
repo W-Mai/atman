@@ -1338,6 +1338,21 @@ impl Workspace {
                                     }
                                     continue;
                                 }
+                                TuiControl::ResolveHandoffConflict { flow, placement, settle_stale } => {
+                                    let (scopes, controls, forms) = (scopes.clone(), controls.clone(), forms.clone());
+                                    spawn_navigation(&mut navigation, async move {
+                                        let result = async {
+                                            if settle_stale
+                                                && let Some(session) = flow.session_id()
+                                            {
+                                                scopes.settle_stale_handoffs(session).await?;
+                                            }
+                                            scopes.focus(flow, placement, controls, forms).await
+                                        }.await;
+                                        (replies, result)
+                                    });
+                                    continue;
+                                }
                                 command => command,
                             }
                         } else {
@@ -3063,6 +3078,30 @@ impl scopes::Scopes {
                 service: Box::new(service),
             });
         }
+        if let Err(error) = self.claim_session(flow.session_id.0).await {
+            let error_text = format!("{error:#}");
+            let session_id = flow.session_id.0;
+            let session_title = self
+                .catalog
+                .overview(session_id)
+                .await
+                .ok()
+                .and_then(|view| view.summary.title);
+            let report = self
+                .inspect_handoff_conflict(session_id, error_text.clone())
+                .await;
+            let conflict = handoff_conflict_for_tui(
+                address,
+                placement,
+                session_id,
+                session_title,
+                error_text,
+                report,
+            );
+            return Ok(Navigation::Reply(Box::new(TuiCommand::HandoffConflict(
+                Box::new(conflict),
+            ))));
+        }
         let mut scope = self.open_flow_scope(flow).await?;
         scope.executor.tool_ctx.prompt_resolver = Some(Arc::new(
             atman_runtime::rendezvous::FormPromptResolver::new(forms.clone()),
@@ -3075,6 +3114,70 @@ impl scopes::Scopes {
             handle: Box::new(handle),
             service: Box::new(service),
         })
+    }
+}
+
+fn map_handoff_peer(
+    peer: atman_daemon::peer_transport::HandoffPeerInfo,
+) -> atman_tui::handoff_conflict_modal::HandoffPeerDiagnostic {
+    atman_tui::handoff_conflict_modal::HandoffPeerDiagnostic {
+        process_id: peer.process_id,
+        role: peer.role.map(|role| match role {
+            atman_proto::hosts::HostRole::Tui => "tui".into(),
+            atman_proto::hosts::HostRole::Daemon => "daemon".into(),
+        }),
+        presentation: peer.presentation.map(|pres| match pres {
+            atman_proto::hosts::HostPresentation::Attached => "attached".into(),
+            atman_proto::hosts::HostPresentation::Detached => "detached".into(),
+            atman_proto::hosts::HostPresentation::Headless => "headless".into(),
+        }),
+        transport_generation: peer.transport_generation,
+        endpoint: peer.endpoint,
+        live: peer.live,
+        is_self: peer.is_self,
+        owns_session: peer.owns_session,
+    }
+}
+
+fn handoff_conflict_for_tui(
+    flow: ViewAddress,
+    placement: atman_tui::control::FlowPlacement,
+    session_id: Uuid,
+    session_title: Option<String>,
+    error: String,
+    report: Option<atman_daemon::peer_transport::HandoffConflictReport>,
+) -> atman_tui::handoff_conflict_modal::HandoffConflict {
+    match report {
+        Some(report) => atman_tui::handoff_conflict_modal::HandoffConflict {
+            flow,
+            placement,
+            session_id,
+            session_title,
+            error: report.error,
+            current_owner: report.current_owner.map(map_handoff_peer),
+            pending_records: report
+                .pending_records
+                .into_iter()
+                .map(|record| atman_tui::handoff_conflict_modal::HandoffRecordDiagnostic {
+                    request_id: record.request_id,
+                    phase: record.phase,
+                    source: map_handoff_peer(record.source),
+                    destination: map_handoff_peer(record.destination),
+                    has_receipt: record.has_receipt,
+                    supersedes: record.supersedes,
+                    stale_cleanable: record.stale_cleanable,
+                })
+                .collect(),
+        },
+        None => atman_tui::handoff_conflict_modal::HandoffConflict {
+            flow,
+            placement,
+            session_id,
+            session_title,
+            error,
+            current_owner: None,
+            pending_records: Vec::new(),
+        },
     }
 }
 

@@ -737,11 +737,11 @@ fn seed_cross_session_events(app: &mut crate::app::AppState) {
                     ));
                 }
             }
-            crate::app::OutputItem::Interjection { text, .. } => {
-                if classify_remote_delivery_alert(item).is_some() {
-                    app.observed_cross_session_events
-                        .insert(interjection_event_key(revisions, item_idx, text.len()));
-                }
+            crate::app::OutputItem::Interjection { text, .. }
+                if classify_remote_delivery_alert(item).is_some() =>
+            {
+                app.observed_cross_session_events
+                    .insert(interjection_event_key(revisions, item_idx, text.len()));
             }
             _ => {}
         }
@@ -2919,15 +2919,54 @@ pub(crate) async fn run_frames(
                                 Err(error) => app.app.push_toast(format!("Input accepted. Could not open {}: {error}", flow.label()), crate::app::NoteLevel::Error, Duration::from_secs(10), crate::app::ToastPosition::BottomRight),
                             }
                         }
+                        TuiCommand::HandoffConflict(conflict) => {
+                            let from_handoff = app
+                                .wm
+                                .modals
+                                .handoff_conflict
+                                .as_ref()
+                                .is_some_and(|modal| modal.owns_reply(ticket.as_ref()));
+                            let from_hub = hub
+                                .as_ref()
+                                .is_some_and(|hub| hub.owns_reply(ticket.as_ref()));
+                            if !from_handoff && !from_hub && ticket.is_some() {
+                                continue;
+                            }
+                            if from_hub {
+                                hub = None;
+                                refresh_navigation_progress(&mut app.app, None, false);
+                            }
+                            if let Some(modal) = app.wm.modals.handoff_conflict.as_mut() {
+                                modal.update(*conflict);
+                            } else {
+                                app.wm.modals.handoff_conflict = Some(
+                                    crate::handoff_conflict_modal::HandoffConflictModal::new(
+                                        *conflict,
+                                    ),
+                                );
+                            }
+                            app.wm.sync_modals();
+                            app.app.mark_visual_dirty();
+                        }
                         TuiCommand::FocusFlow { flow, placement, attachment } => {
                             // Closing the directory cancels navigation, never the submitted host work.
                             let from_form = app.wm.modals.form_modal.owns_session_reply(ticket.as_ref());
-                            if !focus_picker && !from_project && !from_form && !hub.as_ref().is_some_and(|hub| hub.owns_reply(ticket.as_ref())) { continue; }
+                            let from_handoff = app
+                                .wm
+                                .modals
+                                .handoff_conflict
+                                .as_ref()
+                                .is_some_and(|modal| modal.owns_reply(ticket.as_ref()));
+                            if !focus_picker && !from_project && !from_form && !from_handoff && !hub.as_ref().is_some_and(|hub| hub.owns_reply(ticket.as_ref())) { continue; }
                             if hub.as_ref().is_some_and(|hub| hub.owns_reply(ticket.as_ref())) && !app.navigation_can_open(hub.as_ref()) {
                                 defer_navigation_reply(&mut app, ticket, TuiCommand::FocusFlow { flow, placement, attachment });
                                 continue;
                             }
                             if from_form { app.wm.modals.form_modal.close(); }
+                            if from_handoff {
+                                app.wm.modals.handoff_conflict = None;
+                                app.wm.sync_modals();
+                            }
                             if focus_picker { app.wm.modals.project_picker.open = false; }
                             match views.complete_navigation(&mut hub, &mut app, &mut editor, &mut handle, ViewKey { flow, placement }, attachment).await {
                                 Ok(()) => {
@@ -2946,10 +2985,20 @@ pub(crate) async fn run_frames(
                             }
                         }
                         command => {
-                            if let TuiCommand::Toast { message, .. } = &command
-                                && let Some(hub) = hub.as_mut()
-                                && hub.owns_reply(ticket.as_ref())
-                            { hub.failed(message.clone()); }
+                            if let TuiCommand::Toast { message, level } = &command {
+                                if let Some(hub) = hub.as_mut()
+                                    && hub.owns_reply(ticket.as_ref())
+                                {
+                                    hub.failed(message.clone());
+                                }
+                                if *level == crate::app::NoteLevel::Error
+                                    && let Some(modal) = app.wm.modals.handoff_conflict.as_mut()
+                                    && modal.fail_pending(ticket.as_ref(), message.clone())
+                                {
+                                    app.app.mark_visual_dirty();
+                                    continue;
+                                }
+                            }
                             if matches!(&command, TuiCommand::InputPreferenceResult(_) | TuiCommand::ModelSwitchResult { .. }) {
                                 refresh_input_preferences(&mut app.app, &handle);
                             }
@@ -3387,6 +3436,7 @@ fn apply_view_command(
         TuiCommand::FlowCatalog { .. }
         | TuiCommand::FlowCatalogBatch(_)
         | TuiCommand::FocusFlow { .. }
+        | TuiCommand::HandoffConflict(_)
         | TuiCommand::QuestionHandoff { .. }
         | TuiCommand::SessionCreated { .. }
         | TuiCommand::FlowResolved { .. } => {}

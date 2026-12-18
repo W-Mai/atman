@@ -90,6 +90,44 @@ impl Drop for CoordinatorPin {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HandoffPeerInfo {
+    pub process_id: Option<u32>,
+    pub role: Option<HostRole>,
+    pub presentation: Option<HostPresentation>,
+    pub transport_generation: String,
+    pub runtime_generation: Uuid,
+    pub endpoint: Option<String>,
+    pub live: bool,
+    pub is_self: bool,
+    pub owns_session: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HandoffRecordInfo {
+    pub request_id: Uuid,
+    pub phase: String,
+    pub source: HandoffPeerInfo,
+    pub destination: HandoffPeerInfo,
+    pub has_receipt: bool,
+    pub supersedes: Option<Uuid>,
+    pub stale_cleanable: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HandoffConflictReport {
+    pub session_id: Uuid,
+    pub error: String,
+    pub current_owner: Option<HandoffPeerInfo>,
+    pub pending_records: Vec<HandoffRecordInfo>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StaleResolution {
+    AbortPrepared,
+    CompleteSuperseded { replacement: Option<Uuid> },
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HandoffBinding {
@@ -381,6 +419,153 @@ impl DaemonState {
             result = task => result.map_err(io::Error::other)?,
             _ = observed.cancelled() => Err(preparation_cancelled()),
         }
+    }
+
+    /// Inspect live ownership and unfinished handoff records for one Session after a claim failure.
+    pub async fn inspect_handoff_conflict(
+        self: &Arc<Self>,
+        session: Uuid,
+        error: String,
+    ) -> HandoffConflictReport {
+        let Some(peer) = self.peer_transport.get().cloned() else {
+            return HandoffConflictReport {
+                session_id: session,
+                error,
+                current_owner: None,
+                pending_records: Vec::new(),
+            };
+        };
+        let _ = peer.load_recovery().await;
+        let registrations = peer.records().await.unwrap_or_default();
+        let local_owns = self.runtime_host().session(session).is_ok();
+        let current_owner = if local_owns {
+            Some(peer.peer_info(self, &peer.identity, &registrations, session))
+        } else {
+            registrations
+                .iter()
+                .find(|record| record.sessions.contains(&session))
+                .map(|record| {
+                    let runtime_generation = peer
+                        .verified
+                        .lock()
+                        .unwrap()
+                        .get(&record.generation.to_string())
+                        .map(|verified| verified.identity.runtime_generation)
+                        .unwrap_or_else(Uuid::nil);
+                    HandoffPeerInfo {
+                        process_id: Some(record.process_id),
+                        role: Some(record.role),
+                        presentation: Some(record.presentation),
+                        transport_generation: record.generation.to_string(),
+                        runtime_generation,
+                        endpoint: Some(record.endpoint.to_string()),
+                        live: true,
+                        is_self: record.generation.to_string() == peer.identity.transport_generation,
+                        owns_session: true,
+                    }
+                })
+        };
+        let pending_records = {
+            let known = peer.recovery.lock().unwrap();
+            let mut items: Vec<_> = known
+                .values()
+                .filter(|record| {
+                    record.binding.session == session
+                        && record.phase != Phase::Completed
+                        && record.phase != Phase::Aborted
+                })
+                .map(|record| {
+                    let source =
+                        peer.peer_info(self, &record.binding.source, &registrations, session);
+                    let destination =
+                        peer.peer_info(self, &record.binding.destination, &registrations, session);
+                    let stale_cleanable =
+                        classify_stale_record(&known, record, &peer.identity, &registrations, local_owns)
+                            .is_some();
+                    HandoffRecordInfo {
+                        request_id: record.binding.request,
+                        phase: phase_label(record.phase).to_owned(),
+                        source,
+                        destination,
+                        has_receipt: record.receipt.is_some(),
+                        supersedes: record.supersedes,
+                        stale_cleanable,
+                    }
+                })
+                .collect();
+            items.sort_by_key(|item| std::cmp::Reverse(item.request_id));
+            items
+        };
+        HandoffConflictReport {
+            session_id: session,
+            error,
+            current_owner,
+            pending_records,
+        }
+    }
+
+    /// Explicitly settle stale uninstalled handoff records for one Session without weakening single-writer locks.
+    pub async fn settle_stale_handoffs(self: &Arc<Self>, session: Uuid) -> io::Result<usize> {
+        let peer = self
+            .peer_transport
+            .get()
+            .ok_or_else(|| unavailable("peer transport is not prepared"))?
+            .clone();
+        peer.load_recovery().await?;
+        let registrations = peer.records().await?;
+        let local_owns = self.runtime_host().session(session).is_ok();
+        let targets: Vec<(HandoffRecord, StaleResolution)> = {
+            let known = peer.recovery.lock().unwrap();
+            known
+                .values()
+                .filter(|record| {
+                    record.binding.session == session
+                        && record.phase != Phase::Completed
+                        && record.phase != Phase::Aborted
+                })
+                .filter_map(|record| {
+                    classify_stale_record(
+                        &known,
+                        record,
+                        &peer.identity,
+                        &registrations,
+                        local_owns,
+                    )
+                    .map(|resolution| (record.clone(), resolution))
+                })
+                .collect()
+        };
+        let mut settled_count = 0usize;
+        for (mut record, resolution) in targets {
+            let _operation = peer.retain_host_operation()?;
+            match resolution {
+                StaleResolution::AbortPrepared => {
+                    record.phase = Phase::Aborted;
+                }
+                StaleResolution::CompleteSuperseded { replacement } => {
+                    record.phase = Phase::Completed;
+                    if record.replacement.is_none() {
+                        record.replacement = replacement;
+                    }
+                }
+            }
+            match peer_handoff_store::update(peer.identity.canonical_data_root.clone(), record)
+                .await
+            {
+                Ok(updated) => {
+                    peer.remember(updated)?;
+                    settled_count += 1;
+                }
+                Err(error)
+                    if matches!(resolution, StaleResolution::AbortPrepared)
+                        && error.kind() == io::ErrorKind::AlreadyExists =>
+                {
+                    let _ = peer.load_recovery().await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(settled_count)
     }
 
     /// A User requests the same verified host coordinator; it cannot directly release a writer.
@@ -829,34 +1014,50 @@ impl PeerTransport {
             Err(error) if error.kind() == io::ErrorKind::NotConnected => return Ok(None),
             Err(error) => return Err(error),
         };
+        if source == self.identity {
+            return Ok(None);
+        }
         self.transfer(state, session, source, self.identity.clone(), cancel)
             .await
             .map(Some)
     }
     /// A recovery that lost a race (two concurrent replacements of one original) can never install:
-    /// its destination already holds the completed sibling's receipt. Settle it as replaced by that sibling.
+    /// settle it as replaced by the completed winner once its own destination does not own the Session.
     async fn settle_superseded_siblings(&self, session: Uuid) -> io::Result<()> {
+        let registrations = self.records().await?;
+        let local_owns = self
+            .state
+            .upgrade()
+            .is_some_and(|state| state.runtime_host().session(session).is_ok());
         let stale: Vec<(HandoffRecord, Uuid)> = {
             let known = self.recovery.lock().unwrap();
             known
                 .values()
                 .filter(|record| {
                     record.binding.session == session
-                        && record.phase >= Phase::Releasing
-                        && record.phase < Phase::Completed
+                        && record.phase == Phase::Releasing
                         && record.receipt.is_none()
                 })
                 .filter_map(|record| {
-                    let winner = known.get(&record.supersedes?)?.replacement?;
-                    let winner_record = known.get(&winner)?;
-                    (winner != record.binding.request
-                        && winner_record.phase == Phase::Completed
-                        && winner_record.receipt.is_some()
-                        && winner_record.supersedes == record.supersedes
-                        && winner_record.binding.session == record.binding.session
-                        && winner_record.binding.source == record.binding.source
-                        && winner_record.binding.destination == record.binding.destination)
-                        .then(|| (record.clone(), winner))
+                    let winner = superseded_winner(&known, record)?;
+                    let same_destination = known
+                        .get(&winner)
+                        .is_some_and(|winner_record| {
+                            winner_record.binding.destination == record.binding.destination
+                        });
+                    if same_destination
+                        || !destination_owns_session(
+                            &record.binding.destination,
+                            &self.identity,
+                            &registrations,
+                            session,
+                            local_owns,
+                        )
+                    {
+                        Some((record.clone(), winner))
+                    } else {
+                        None
+                    }
                 })
                 .collect()
         };
@@ -871,6 +1072,47 @@ impl PeerTransport {
             self.remember(settled)?;
         }
         Ok(())
+    }
+
+    fn peer_info(
+        &self,
+        state: &Arc<DaemonState>,
+        identity: &PeerIdentity,
+        registrations: &[HostRecord],
+        session: Uuid,
+    ) -> HandoffPeerInfo {
+        let is_self = identity == &self.identity;
+        let registration = registrations
+            .iter()
+            .find(|record| record.generation.to_string() == identity.transport_generation);
+        let owns_session = if is_self {
+            state.runtime_host().session(session).is_ok()
+        } else {
+            registration.is_some_and(|record| record.sessions.contains(&session))
+        };
+        HandoffPeerInfo {
+            process_id: registration
+                .map(|record| record.process_id)
+                .or_else(|| is_self.then(std::process::id)),
+            role: registration
+                .map(|record| record.role)
+                .or_else(|| is_self.then(|| state.host_role())),
+            presentation: registration
+                .map(|record| record.presentation)
+                .or_else(|| is_self.then(|| state.presentation())),
+            transport_generation: identity.transport_generation.clone(),
+            runtime_generation: identity.runtime_generation,
+            endpoint: registration
+                .map(|record| record.endpoint.to_string())
+                .or_else(|| {
+                    is_self
+                        .then(|| self.endpoint.get().map(ToString::to_string))
+                        .flatten()
+                }),
+            live: is_self || registration.is_some(),
+            is_self,
+            owns_session,
+        }
     }
 
     async fn load_recovery(&self) -> io::Result<()> {
@@ -1331,7 +1573,21 @@ impl PeerTransport {
                 Ok(HostReply::Installed(installed))
             }
             HostCall::Confirm(binding) => {
-                self.bind_handoff(&caller, &binding, true)?;
+                // Any authenticated same-domain peer may query whether this destination installed a handoff
+                // (e.g. a new host reconciling after the original source disappeared).
+                self.validate_handoff_binding(&binding, true)?;
+                if !self.domain(&caller) {
+                    return Err(invalid("handoff host identities are invalid"));
+                }
+                if self
+                    .handoffs
+                    .lock()
+                    .unwrap()
+                    .get(&binding.request)
+                    .is_some_and(|original| original != &binding)
+                {
+                    return Err(invalid("handoff request identity was reused"));
+                }
                 host.installed_handoff(
                     binding.session,
                     binding.request,
@@ -1563,9 +1819,8 @@ impl PeerTransport {
         }
     }
 
-    fn bind_handoff(
+    fn validate_handoff_binding(
         &self,
-        caller: &PeerIdentity,
         binding: &HandoffBinding,
         destination: bool,
     ) -> io::Result<()> {
@@ -1582,8 +1837,20 @@ impl PeerTransport {
                     .is_none_or(|record| record.supersedes.is_none()))
             || (destination && binding.destination != self.identity)
             || (!destination && binding.source != self.identity)
-            || (caller != &binding.source && caller != &binding.destination)
         {
+            return Err(invalid("handoff host identities are invalid"));
+        }
+        Ok(())
+    }
+
+    fn bind_handoff(
+        &self,
+        caller: &PeerIdentity,
+        binding: &HandoffBinding,
+        destination: bool,
+    ) -> io::Result<()> {
+        self.validate_handoff_binding(binding, destination)?;
+        if caller != &binding.source && caller != &binding.destination {
             return Err(invalid("handoff host identities are invalid"));
         }
         let mut requests = self.handoffs.lock().unwrap();
@@ -1628,6 +1895,55 @@ impl PeerTransport {
                         == previous.binding.destination.transport_generation
                 }) {
                     return Box::pin(self.recover_transfer(state, previous, destination)).await;
+                }
+                if source != self.identity && previous.binding.destination != self.identity {
+                    match Box::pin(self.call_host(
+                        source.clone(),
+                        HostCall::Resume {
+                            original: previous.binding.request,
+                        },
+                    ))
+                    .await?
+                    {
+                        HostReply::Recovered(_) => {}
+                        _ => return Err(invalid("unexpected handoff reconciliation reply")),
+                    }
+                    self.load_recovery().await?;
+                    let next_source = {
+                        let known = self.recovery.lock().unwrap();
+                        let mut current = previous.binding.request;
+                        let mut resolved = previous.binding.destination.clone();
+                        let mut seen = HashSet::new();
+                        while seen.insert(current) {
+                            let Some(record) = known.get(&current) else {
+                                break;
+                            };
+                            resolved = record.binding.destination.clone();
+                            match record.replacement {
+                                Some(replacement) => current = replacement,
+                                None => break,
+                            }
+                        }
+                        resolved
+                    };
+                    if next_source == destination {
+                        return Box::pin(self.transfer(
+                            state,
+                            session,
+                            source,
+                            destination,
+                            cancel,
+                        ))
+                        .await;
+                    }
+                    return Box::pin(self.transfer(
+                        state,
+                        session,
+                        next_source,
+                        destination,
+                        cancel,
+                    ))
+                    .await;
                 }
                 return Box::pin(self.transfer(
                     state,
@@ -1989,6 +2305,110 @@ fn recovery_leaf(records: Vec<HandoffRecord>) -> Option<HandoffRecord> {
         })
         .max_by_key(|record| record.binding.request)
         .cloned()
+}
+
+fn phase_label(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Prepared => "prepared",
+        Phase::Releasing => "releasing",
+        Phase::Released => "released",
+        Phase::Installed => "installed",
+        Phase::Completed => "completed",
+        Phase::Aborted => "aborted",
+    }
+}
+
+fn destination_owns_session(
+    destination: &PeerIdentity,
+    self_identity: &PeerIdentity,
+    registrations: &[HostRecord],
+    session: Uuid,
+    local_owns: bool,
+) -> bool {
+    if destination == self_identity {
+        local_owns
+    } else {
+        registrations.iter().any(|record| {
+            record.generation.to_string() == destination.transport_generation
+                && record.sessions.contains(&session)
+        })
+    }
+}
+
+fn superseded_winner(
+    known: &HashMap<Uuid, HandoffRecord>,
+    record: &HandoffRecord,
+) -> Option<Uuid> {
+    let winner = known.get(&record.supersedes?)?.replacement?;
+    let winner_record = known.get(&winner)?;
+    (winner != record.binding.request
+        && winner_record.phase == Phase::Completed
+        && winner_record.receipt.is_some()
+        && winner_record.supersedes == record.supersedes
+        && winner_record.binding.session == record.binding.session
+        && winner_record.binding.source == record.binding.source)
+        .then_some(winner)
+}
+
+fn peer_is_live(
+    identity: &PeerIdentity,
+    self_identity: &PeerIdentity,
+    registrations: &[HostRecord],
+) -> bool {
+    identity == self_identity
+        || registrations
+            .iter()
+            .any(|host| host.generation.to_string() == identity.transport_generation)
+}
+
+fn classify_stale_record(
+    known: &HashMap<Uuid, HandoffRecord>,
+    record: &HandoffRecord,
+    self_identity: &PeerIdentity,
+    registrations: &[HostRecord],
+    local_owns: bool,
+) -> Option<StaleResolution> {
+    let source_live = peer_is_live(&record.binding.source, self_identity, registrations);
+    let dest_live = peer_is_live(&record.binding.destination, self_identity, registrations);
+    match record.phase {
+        // Never abort an active in-flight Prepared handoff while both peers are still live.
+        Phase::Prepared if !source_live || !dest_live => Some(StaleResolution::AbortPrepared),
+        Phase::Releasing if record.receipt.is_none() => {
+            if let Some(winner) = superseded_winner(known, record) {
+                let same_destination = known.get(&winner).is_some_and(|winner_record| {
+                    winner_record.binding.destination == record.binding.destination
+                });
+                if same_destination
+                    || !destination_owns_session(
+                        &record.binding.destination,
+                        self_identity,
+                        registrations,
+                        record.binding.session,
+                        local_owns,
+                    )
+                {
+                    return Some(StaleResolution::CompleteSuperseded {
+                        replacement: Some(winner),
+                    });
+                }
+            }
+            let dest_owns = destination_owns_session(
+                &record.binding.destination,
+                self_identity,
+                registrations,
+                record.binding.session,
+                local_owns,
+            );
+            // Only settle an unconfirmed Releasing record offline when both source AND
+            // destination have exited; a live destination must be reconciled via Confirm.
+            if !source_live && !dest_live && !dest_owns {
+                Some(StaleResolution::CompleteSuperseded { replacement: None })
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
 }
 
 /// One destination recovers one original handoff under one replacement id, so concurrent recoverers converge on one record.
@@ -3903,7 +4323,8 @@ mod tests {
         #[derive(Clone, Copy, Debug)]
         enum Difference {
             Nothing,
-            Destination,
+            CrossDestinationNonOwner,
+            DestinationOwningSession,
             Source,
             Session,
             Supersedes,
@@ -3912,7 +4333,10 @@ mod tests {
         for (difference, settled) in [
             // Control row: the fixture itself must be settleable, or the other rows prove nothing.
             (Difference::Nothing, true),
-            (Difference::Destination, false),
+            // A losing sibling on another host that does not own the Session is also settled.
+            (Difference::CrossDestinationNonOwner, true),
+            // A different destination that actually advertises ownership of the Session stays releasing.
+            (Difference::DestinationOwningSession, false),
             (Difference::Source, false),
             (Difference::Session, false),
             (Difference::Supersedes, false),
@@ -3958,10 +4382,33 @@ mod tests {
             let mut sibling_binding = binding(sibling);
             let mut sibling_supersedes = original;
             let mut winner_receipt = Some(receipt);
+            let mut _owning_registration = None;
             match difference {
                 Difference::Nothing => {}
-                Difference::Destination => {
+                Difference::CrossDestinationNonOwner => {
                     sibling_binding.destination = dead_identity(&peer.identity)
+                }
+                Difference::DestinationOwningSession => {
+                    let owner_gen = Uuid::now_v7();
+                    sibling_binding.destination = PeerIdentity {
+                        runtime_generation: Uuid::now_v7(),
+                        transport_generation: owner_gen.to_string(),
+                        ..peer.identity.clone()
+                    };
+                    _owning_registration = Some(
+                        host_directory::HostRegistration::register(
+                            &data,
+                            HostRecord {
+                                generation: owner_gen,
+                                process_id: std::process::id(),
+                                role: HostRole::Tui,
+                                presentation: HostPresentation::Attached,
+                                endpoint: server.endpoint(),
+                                sessions: vec![session],
+                            },
+                        )
+                        .unwrap(),
+                    );
                 }
                 Difference::Source => sibling_binding.source = dead_identity(&peer.identity),
                 Difference::Session => sibling_binding.session = Uuid::now_v7(),
@@ -4028,6 +4475,231 @@ mod tests {
             server.shutdown().await.unwrap();
             host.shutdown().await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn third_party_host_can_confirm_live_destination_after_source_dies() {
+        let root = tempfile::tempdir().unwrap();
+        let session = Uuid::now_v7();
+        let source = Arc::new(DaemonState::new(root.path().to_owned()));
+        let (source_server, source_registration) = serve(&source).await;
+        source
+            .runtime_host()
+            .create_session(
+                root.path(),
+                SessionDescriptor {
+                    id: session,
+                    title: "Dead source confirmation".into(),
+                    project: None,
+                    configuration: Default::default(),
+                },
+            )
+            .await
+            .unwrap();
+        let dest_host = RuntimeHost::default();
+        let destination = Arc::new(DaemonState::with_shared_host(
+            root.path().to_owned(),
+            Uuid::now_v7().to_string(),
+            SharedHostServices {
+                host: dest_host.clone(),
+                permissions: Arc::new(atman_runtime::permission::PermissionClients::default()),
+                operator: Uuid::from_bytes(*b"atman-local-user"),
+                prompts: None,
+            },
+        ));
+        let (dest_server, _dest_registration) = serve(&destination).await;
+        let source_peer = source.peer_transport.get().unwrap();
+        let dest_peer = destination.peer_transport.get().unwrap();
+        let binding = HandoffBinding {
+            request: Uuid::now_v7(),
+            session,
+            source: source_peer.identity.clone(),
+            destination: dest_peer.identity.clone(),
+        };
+        source_peer
+            .dispatch_host(source_peer.identity.clone(), HostCall::Prepare(binding.clone()))
+            .await
+            .unwrap();
+        let receipt = match source_peer
+            .dispatch_host(source_peer.identity.clone(), HostCall::Release(binding.clone()))
+            .await
+            .unwrap()
+        {
+            HostReply::Released(SessionHandoffOutcome::Released { receipt }) => receipt,
+            _ => panic!("expected released receipt"),
+        };
+        assert!(matches!(
+            source_peer
+                .call_host(
+                    dest_peer.identity.clone(),
+                    HostCall::Acquire {
+                        binding: binding.clone(),
+                        receipt: receipt.clone(),
+                    },
+                )
+                .await
+                .unwrap(),
+            HostReply::Installed(_)
+        ));
+        // Third host starts and registers before source disappears.
+        let third_host = RuntimeHost::default();
+        let third = Arc::new(DaemonState::with_shared_host(
+            root.path().to_owned(),
+            Uuid::now_v7().to_string(),
+            SharedHostServices {
+                host: third_host.clone(),
+                permissions: Arc::new(atman_runtime::permission::PermissionClients::default()),
+                operator: Uuid::from_bytes(*b"atman-local-user"),
+                prompts: None,
+            },
+        ));
+        let (third_server, _third_registration) = serve(&third).await;
+        // Source disappears before recording Phase::Completed while destination stays alive.
+        drop(source_registration);
+        source_server.shutdown().await.unwrap();
+        let claimed = third
+            .claim_session(session, CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(claimed.is_some());
+        assert!(third_host.session(session).is_ok());
+        assert!(dest_host.session(session).is_err());
+        let records = stored(root.path()).await;
+        let original = records
+            .iter()
+            .find(|record| record.binding.request == binding.request)
+            .unwrap();
+        assert_eq!(original.phase, Phase::Completed);
+        third_server.shutdown().await.unwrap();
+        third_host.shutdown().await.unwrap();
+        dest_server.shutdown().await.unwrap();
+        dest_host.shutdown().await.unwrap();
+        drop(source);
+    }
+
+    #[tokio::test]
+    async fn inspect_and_settle_stale_handoffs_reports_owner_and_cleans_uninstalled_records() {
+        let root = tempfile::tempdir().unwrap();
+        let session = Uuid::now_v7();
+        let (owner, owner_host, owner_server) = recovering_host(root.path()).await;
+        let owner_peer = owner.peer_transport.get().unwrap();
+        let data = root.path().canonicalize().unwrap();
+        let live_other_gen = Uuid::now_v7();
+        let live_other_identity = PeerIdentity {
+            runtime_generation: Uuid::now_v7(),
+            transport_generation: live_other_gen.to_string(),
+            ..owner_peer.identity.clone()
+        };
+        let _live_other_reg = host_directory::HostRegistration::register(
+            &data,
+            HostRecord {
+                generation: live_other_gen,
+                process_id: std::process::id(),
+                role: HostRole::Tui,
+                presentation: HostPresentation::Attached,
+                endpoint: owner_server.endpoint(),
+                sessions: Vec::new(),
+            },
+        )
+        .unwrap();
+        let dead_source = dead_identity(&owner_peer.identity);
+        let stale_dest = dead_identity(&owner_peer.identity);
+        let stale_request = Uuid::now_v7();
+        let live_prepared_request = Uuid::now_v7();
+        let live_dest_releasing_request = Uuid::now_v7();
+        // 1. Both peers dead, Releasing without receipt -> cleanable.
+        peer_handoff_store::update(
+            data.clone(),
+            HandoffRecord {
+                revision: REVISION,
+                binding: HandoffBinding {
+                    request: stale_request,
+                    session,
+                    source: dead_source.clone(),
+                    destination: stale_dest,
+                },
+                phase: Phase::Releasing,
+                receipt: None,
+                supersedes: None,
+                replacement: None,
+            },
+        )
+        .await
+        .unwrap();
+        // 2. Both peers live, Prepared -> active in-flight handoff, MUST stay protected.
+        peer_handoff_store::update(
+            data.clone(),
+            HandoffRecord {
+                revision: REVISION,
+                binding: HandoffBinding {
+                    request: live_prepared_request,
+                    session,
+                    source: owner_peer.identity.clone(),
+                    destination: live_other_identity.clone(),
+                },
+                phase: Phase::Prepared,
+                receipt: None,
+                supersedes: None,
+                replacement: None,
+            },
+        )
+        .await
+        .unwrap();
+        // 3. Dead source, LIVE destination (even with sessions: [] not yet advertising ownership),
+        //    Releasing without receipt -> MUST stay protected so reconciliation uses Confirm.
+        peer_handoff_store::update(
+            data.clone(),
+            HandoffRecord {
+                revision: REVISION,
+                binding: HandoffBinding {
+                    request: live_dest_releasing_request,
+                    session,
+                    source: dead_source,
+                    destination: live_other_identity,
+                },
+                phase: Phase::Releasing,
+                receipt: None,
+                supersedes: None,
+                replacement: None,
+            },
+        )
+        .await
+        .unwrap();
+        let report = owner
+            .inspect_handoff_conflict(session, "handoff host identities are invalid".into())
+            .await;
+        assert_eq!(report.session_id, session);
+        assert_eq!(report.pending_records.len(), 3);
+        let stale_info = report
+            .pending_records
+            .iter()
+            .find(|r| r.request_id == stale_request)
+            .unwrap();
+        assert!(stale_info.stale_cleanable);
+        let live_prepared_info = report
+            .pending_records
+            .iter()
+            .find(|r| r.request_id == live_prepared_request)
+            .unwrap();
+        assert!(!live_prepared_info.stale_cleanable);
+        let live_dest_info = report
+            .pending_records
+            .iter()
+            .find(|r| r.request_id == live_dest_releasing_request)
+            .unwrap();
+        assert!(!live_dest_info.stale_cleanable);
+        let settled = owner.settle_stale_handoffs(session).await.unwrap();
+        assert_eq!(settled, 1);
+        let after = owner
+            .inspect_handoff_conflict(session, "retry".into())
+            .await;
+        assert_eq!(after.pending_records.len(), 2);
+        assert!(after
+            .pending_records
+            .iter()
+            .all(|r| r.request_id != stale_request));
+        owner_server.shutdown().await.unwrap();
+        owner_host.shutdown().await.unwrap();
     }
 
     #[tokio::test]

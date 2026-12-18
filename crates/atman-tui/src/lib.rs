@@ -17,6 +17,7 @@ pub mod boot_animation;
 pub mod clipboard;
 pub mod compact_review_modal;
 pub mod completion;
+pub mod handoff_conflict_modal;
 mod composer;
 pub mod control;
 pub mod conversation_history;
@@ -237,6 +238,12 @@ pub enum TuiControl {
         flow: control::ViewAddress,
         placement: control::FlowPlacement,
         reuse: Option<control::ViewBinding>,
+    },
+    /// Retry opening a Flow after a handoff conflict, optionally settling stale uninstalled handoff records first.
+    ResolveHandoffConflict {
+        flow: control::ViewAddress,
+        placement: control::FlowPlacement,
+        settle_stale: bool,
     },
     OpenRemoteSession {
         host: control::RemoteHost,
@@ -548,6 +555,8 @@ pub enum TuiCommand {
         placement: control::FlowPlacement,
         attachment: Option<Box<TuiHandle>>,
     },
+    /// Opening a Flow failed during cross-host Session handoff; present diagnostics and safe resolution choices.
+    HandoffConflict(Box<handoff_conflict_modal::HandoffConflict>),
     /// Returned through the captured flow reply mailbox after the host accepts or rejects input.
     SubmissionResult {
         result: Result<(), String>,

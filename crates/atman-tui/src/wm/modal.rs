@@ -6,6 +6,7 @@ use super::component::HitRegion;
 pub enum ModalKind {
     Form,
     CompactReview,
+    HandoffConflict,
     SessionSwitcher,
     HistorySearch,
     ProjectPicker,
@@ -48,6 +49,7 @@ pub struct ModalManager {
     pub onboarding: crate::onboarding::OnboardingState,
     pub onboarding_open: bool,
     pub compact_review: Option<crate::compact_review_modal::CompactReviewModal>,
+    pub handoff_conflict: Option<crate::handoff_conflict_modal::HandoffConflictModal>,
     pub theme_picker_open: bool,
     pub trust_mode_picker_open: bool,
     pub(crate) reasoning_picker: crate::input_reasoning::Picker,
@@ -114,6 +116,10 @@ impl ModalManager {
             return true;
         }
         match kind {
+            ModalKind::HandoffConflict => self
+                .handoff_conflict
+                .as_ref()
+                .is_some_and(|modal| modal.is_pending()),
             ModalKind::SessionSwitcher => self.session_switcher.is_waiting(),
             ModalKind::HistorySearch => self.history_search.is_waiting(),
             ModalKind::ProjectPicker => self.project_picker.waiting(),
@@ -388,6 +394,7 @@ impl ModalManager {
             || self.project_picker.open
             || self.onboarding_open
             || self.compact_review.is_some()
+            || self.handoff_conflict.is_some()
             || self.theme_picker_open
             || self.trust_mode_picker_open
             || self.reasoning_picker.open
@@ -401,6 +408,9 @@ impl ModalManager {
         }
         if self.compact_review.is_some() {
             kinds.push(ModalKind::CompactReview);
+        }
+        if self.handoff_conflict.is_some() {
+            kinds.push(ModalKind::HandoffConflict);
         }
         if self.session_switcher.open {
             kinds.push(ModalKind::SessionSwitcher);
@@ -540,6 +550,7 @@ impl ModalManager {
             }
             ModalKind::McpEditor => self.mcp_editor.handle_paste(text),
             ModalKind::Onboarding
+            | ModalKind::HandoffConflict
             | ModalKind::ThemePicker
             | ModalKind::TrustModePicker
             | ModalKind::ReasoningPicker => {}
@@ -630,6 +641,11 @@ impl ModalManager {
             ModalKind::Form => self.form_modal.render_content(f, area, app, t),
             ModalKind::CompactReview => {
                 if let Some(m) = self.compact_review.as_mut() {
+                    m.render_content(f, area, app, t);
+                }
+            }
+            ModalKind::HandoffConflict => {
+                if let Some(m) = self.handoff_conflict.as_mut() {
                     m.render_content(f, area, app, t);
                 }
             }
@@ -793,6 +809,18 @@ impl ModalManager {
             ModalKind::CompactReview => {
                 let result = if let Some(m) = &mut self.compact_review {
                     m.handle_key(action, app, tx)
+                } else {
+                    None
+                };
+                (result.is_some(), result)
+            }
+            ModalKind::HandoffConflict => {
+                let result = if let Some(m) = &mut self.handoff_conflict {
+                    let result = m.handle_key(action, app, tx);
+                    if m.is_dismissed() {
+                        self.handoff_conflict = None;
+                    }
+                    result
                 } else {
                     None
                 };
@@ -1138,6 +1166,11 @@ impl ModalManager {
                 let h = canvas.height.saturating_sub(4).clamp(16, 40);
                 center_rect(canvas, w, h)
             }
+            ModalKind::HandoffConflict => {
+                let w = canvas.width.saturating_sub(4).clamp(56, 92);
+                let h = canvas.height.saturating_sub(4).clamp(14, 28);
+                center_rect(canvas, w, h)
+            }
             ModalKind::SessionSwitcher => {
                 let w = canvas
                     .width
@@ -1271,6 +1304,11 @@ impl ModalManager {
                     Line::default()
                 }
             }
+            ModalKind::HandoffConflict => self
+                .handoff_conflict
+                .as_ref()
+                .map(|m| m.title())
+                .unwrap_or_default(),
             ModalKind::SessionSwitcher => {
                 let title = if self.session_switcher.rename_mode {
                     format!(
@@ -1356,6 +1394,7 @@ impl ModalManager {
             ModalKind::Palette => "⌘",
             ModalKind::Form => "✎",
             ModalKind::CompactReview => "◫",
+            ModalKind::HandoffConflict => "!",
             ModalKind::SessionSwitcher => "▣",
             ModalKind::HistorySearch => "⌕",
             ModalKind::ProjectPicker => "+",
@@ -1375,7 +1414,7 @@ impl ModalManager {
     /// Accent color for the modal shell header.
     pub fn accent_for(&self, kind: ModalKind, t: &crate::theme::Theme) -> ratatui::style::Color {
         match kind {
-            ModalKind::CompactReview => t.warn.into(),
+            ModalKind::CompactReview | ModalKind::HandoffConflict => t.warn.into(),
             ModalKind::SessionSwitcher => {
                 if self.session_switcher.rename_mode {
                     t.warn.into()
@@ -1993,6 +2032,7 @@ mod tests {
                 ModalKind::Palette,
                 ModalKind::Form,
                 ModalKind::CompactReview,
+                ModalKind::HandoffConflict,
                 ModalKind::SessionSwitcher,
                 ModalKind::HistorySearch,
                 ModalKind::AliasManager,

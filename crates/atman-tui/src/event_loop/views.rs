@@ -1620,36 +1620,58 @@ impl Workspace {
                 navigation.as_ref().map(|hub| hub.resolved(flow))
             }
             command @ (TuiCommand::FocusFlow { .. }
+            | TuiCommand::HandoffConflict(_)
             | TuiCommand::SessionCreated { .. }
             | TuiCommand::NewSessionLocations(_))
                 if navigation
                     .as_ref()
-                    .is_some_and(|hub| hub.owns_reply(delivery.ticket.as_ref())) =>
+                    .is_some_and(|hub| hub.owns_reply(delivery.ticket.as_ref()))
+                    || (matches!(
+                        &command,
+                        TuiCommand::FocusFlow { .. } | TuiCommand::HandoffConflict(_)
+                    ) && view
+                        .ui
+                        .wm
+                        .modals
+                        .handoff_conflict
+                        .as_ref()
+                        .is_some_and(|modal| modal.owns_reply(delivery.ticket.as_ref()))) =>
             {
                 defer_navigation_reply(&mut view.ui, delivery.ticket, command);
                 None
             }
             command => {
-                if let TuiCommand::Toast { message, .. } = &command
-                    && let Some(hub) = navigation
+                let mut handled_by_modal = false;
+                if let TuiCommand::Toast { message, level } = &command {
+                    if let Some(hub) = navigation
                         .as_mut()
                         .filter(|hub| hub.owns_reply(delivery.ticket.as_ref()))
-                {
-                    hub.failed(message.clone());
+                    {
+                        hub.failed(message.clone());
+                    }
+                    if *level == crate::app::NoteLevel::Error
+                        && let Some(modal) = view.ui.wm.modals.handoff_conflict.as_mut()
+                        && modal.fail_pending(delivery.ticket.as_ref(), message.clone())
+                    {
+                        view.ui.app.mark_visual_dirty();
+                        handled_by_modal = true;
+                    }
                 }
-                if matches!(
-                    &command,
-                    TuiCommand::InputPreferenceResult(_) | TuiCommand::ModelSwitchResult { .. }
-                ) {
-                    refresh_input_preferences(&mut view.ui.app, &view.handle);
+                if !handled_by_modal {
+                    if matches!(
+                        &command,
+                        TuiCommand::InputPreferenceResult(_) | TuiCommand::ModelSwitchResult { .. }
+                    ) {
+                        refresh_input_preferences(&mut view.ui.app, &view.handle);
+                    }
+                    apply_view_command(
+                        &mut view.ui,
+                        &mut view.editor,
+                        delivery.ticket.as_ref(),
+                        command,
+                        view.handle.control_tx.as_ref(),
+                    );
                 }
-                apply_view_command(
-                    &mut view.ui,
-                    &mut view.editor,
-                    delivery.ticket.as_ref(),
-                    command,
-                    view.handle.control_tx.as_ref(),
-                );
                 None
             }
         };

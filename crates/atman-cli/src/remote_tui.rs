@@ -131,6 +131,10 @@ pub(crate) fn local_navigation(command: &TuiControl) -> bool {
                 flow: ViewAddress::Instance(_) | ViewAddress::Legacy { .. },
                 ..
             }
+            | TuiControl::ResolveHandoffConflict {
+                flow: ViewAddress::Instance(_),
+                ..
+            }
     )
 }
 

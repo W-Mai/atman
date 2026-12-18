@@ -1672,6 +1672,20 @@ impl WindowManager {
             }
             return (true, Vec::new());
         }
+        if self.top_kind() == Some(ModalKind::HandoffConflict) {
+            let mut dismissed = false;
+            if let Some(modal) = self.modals.handoff_conflict.as_mut() {
+                modal.handle_mouse(event, app, control_tx);
+                if modal.is_dismissed() {
+                    self.modals.handoff_conflict = None;
+                    dismissed = true;
+                }
+            }
+            if dismissed {
+                self.sync_modals();
+            }
+            return (true, Vec::new());
+        }
         if self.top_kind() == Some(ModalKind::ProviderManager) {
             self.modals.handle_provider_mouse(event, app, control_tx);
             return (true, Vec::new());

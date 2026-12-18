@@ -109,6 +109,16 @@ impl RpcHost {
             .await
             .map(|_| ())
     }
+    pub async fn inspect_handoff_conflict(
+        &self,
+        session: Uuid,
+        error: String,
+    ) -> atman_daemon::peer_transport::HandoffConflictReport {
+        self.state.inspect_handoff_conflict(session, error).await
+    }
+    pub async fn settle_stale_handoffs(&self, session: Uuid) -> io::Result<usize> {
+        self.state.settle_stale_handoffs(session).await
+    }
     pub async fn retire(&self) -> io::Result<()> {
         self.state
             .set_presentation(atman_proto::hosts::HostPresentation::Detached);

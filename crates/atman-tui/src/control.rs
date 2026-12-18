@@ -70,6 +70,7 @@ fn durable(command: &TuiControl) -> bool {
         | TuiControl::SuggestOrganization { .. }
         | TuiControl::CancelOrganization => false,
         TuiControl::Projects(request) => request.mutation.is_some(),
+        TuiControl::ResolveHandoffConflict { settle_stale, .. } => *settle_stale,
         TuiControl::Submit(submission) => {
             submission.control_command().map(str::trim) != Some(":suggest")
         }

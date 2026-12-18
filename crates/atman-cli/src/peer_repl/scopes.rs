@@ -317,11 +317,27 @@ impl Scopes {
         Ok(self.host.open_session(&self.root, id).await?)
     }
 
-    async fn claim_session(&self, id: Uuid) -> Result<()> {
+    pub(super) async fn claim_session(&self, id: Uuid) -> Result<()> {
         if let Some(endpoint) = self.ensure_rpc().await? {
             endpoint.claim(id).await?;
         }
         Ok(())
+    }
+
+    pub(super) async fn inspect_handoff_conflict(
+        &self,
+        id: Uuid,
+        error: String,
+    ) -> Option<atman_daemon::peer_transport::HandoffConflictReport> {
+        let endpoint = self.ensure_rpc().await.ok()??;
+        Some(endpoint.inspect_handoff_conflict(id, error).await)
+    }
+
+    pub(super) async fn settle_stale_handoffs(&self, id: Uuid) -> Result<usize> {
+        let Some(endpoint) = self.ensure_rpc().await? else {
+            return Ok(0);
+        };
+        Ok(endpoint.settle_stale_handoffs(id).await?)
     }
 
     pub async fn open_flow_scope(
