@@ -260,19 +260,20 @@ impl Tool for PreviewPush {
         });
         let widgets_schema = serde_json::json!({
             "type": "array",
-            "description": "Optional declarative inline widgets rendered natively inside the TUI and Web UI document stream (kpi metrics, progress gauges, checklists). When widgets or controls are provided with kind='markdown', content may be omitted.",
+            "description": "Optional declarative inline widgets rendered natively inside the TUI and Web UI document stream. When widgets or controls are provided with kind='markdown', content may be omitted. Fields by kind: `kpi` uses optional `title` and required `items` ([{ label, value, tone?, note? }]); `progress` uses required `label` (alias `title`), required `value`, optional `max` (default 100), optional `tone`, and optional `note`; `checklist` uses optional `title` and required `items` ([{ label, status?, note? }]).",
             "items": {
                 "type": "object",
                 "properties": {
                     "kind": {"type": "string", "enum": ["kpi", "progress", "checklist"]},
-                    "title": {"type": "string"},
-                    "label": {"type": "string"},
-                    "value": {"type": "number"},
-                    "max": {"type": "number"},
+                    "title": {"type": "string", "description": "Optional heading for kpi/checklist; also accepted as an alias for `label` on progress."},
+                    "label": {"type": "string", "description": "Required label for kind=progress (alias: `title`)."},
+                    "value": {"type": "number", "description": "Required finite value (>= 0) for kind=progress."},
+                    "max": {"type": "number", "description": "Optional maximum value (> 0, default 100) for kind=progress."},
                     "tone": {"type": "string", "enum": ["neutral", "accent", "success", "warn", "error"]},
-                    "note": {"type": "string"},
+                    "note": {"type": "string", "description": "Optional trailing note for kind=progress."},
                     "items": {
                         "type": "array",
+                        "description": "Required non-empty list of entries for kind=kpi ({ label, value, tone?, note? }) or kind=checklist ({ label, status?, note? }).",
                         "items": {
                             "type": "object",
                             "properties": {

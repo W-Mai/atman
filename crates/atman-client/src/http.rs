@@ -71,6 +71,10 @@ use atman_proto::{
         FlowGoalEdit, FlowGoalPanel, FlowGoalPanelRequest, FlowOverviewResourcesResponse,
         FlowOverviewResponse, FlowWorkspaceDetails,
     },
+    preview_artifact::{
+        FlowPreviewBlockResponse, FlowPreviewInteractResponse, InteractFlowPreviewBlock,
+        ReadFlowPreviewBlock,
+    },
     projects::{
         EditProjectRequest, EditProjectResponse, EditSessionRequest, EditSessionResponse,
         ListWorkspaceFoldersRequest, ListWorkspaceRootsRequest, NameSessionRequest,
@@ -1015,6 +1019,41 @@ impl HttpClient {
             || response.request_id != request.request_id
             || response.acceptance.receipt.journal_id != request.flow.instance_id
         {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn preview_block(
+        &self,
+        request: ReadFlowPreviewBlock,
+    ) -> Result<FlowPreviewBlockResponse> {
+        flow_identity(&request.flow)?;
+        let response: FlowPreviewBlockResponse =
+            self.typed(Method::FlowPreviewBlock, &request).await?;
+        if response.flow != request.flow
+            || response.project_id != request.project_id
+            || response.topic_id != request.topic_id
+            || response.block.id != request.block_id
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn preview_interact(
+        &self,
+        request: InteractFlowPreviewBlock,
+    ) -> Result<FlowPreviewInteractResponse> {
+        flow_identity(&request.flow)?;
+        if request.request_id.is_nil() {
+            return Err(ClientError::InvalidRequest(
+                "request identity must not be nil",
+            ));
+        }
+        let response: FlowPreviewInteractResponse =
+            self.typed(Method::FlowPreviewInteract, &request).await?;
+        if response.flow != request.flow || response.request_id != request.request_id {
             return Err(ClientError::ResponseSource);
         }
         Ok(response)

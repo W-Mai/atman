@@ -691,6 +691,7 @@ pub enum PreviewWidgetSpec {
         items: Vec<PreviewKpiItem>,
     },
     Progress {
+        #[serde(alias = "title")]
         label: String,
         value: f64,
         #[serde(default = "default_hundred")]
@@ -718,7 +719,26 @@ pub fn parse_preview_widgets(raw: &Value) -> PreviewStoreResult<Vec<PreviewWidge
     }
     let mut specs = Vec::with_capacity(arr.len());
     for entry in arr {
-        let mut spec: PreviewWidgetSpec = serde_json::from_value(entry.clone())
+        let mut normalized = entry.clone();
+        if let Some(obj) = normalized.as_object_mut()
+            && obj.get("kind").and_then(Value::as_str) == Some("progress")
+            && obj.contains_key("label")
+            && obj.contains_key("title")
+        {
+            let label_is_empty = obj
+                .get("label")
+                .is_some_and(|v| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()));
+            if label_is_empty {
+                obj.remove("label");
+            } else if obj
+                .get("label")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+            {
+                obj.remove("title");
+            }
+        }
+        let mut spec: PreviewWidgetSpec = serde_json::from_value(normalized)
             .map_err(|e| PreviewStoreError::invalid(format!("invalid widget spec: {e}")))?;
         match &mut spec {
             PreviewWidgetSpec::Kpi { title, items } => {
@@ -1224,6 +1244,135 @@ pub fn validate_preview_interaction(
     Ok(spec.delivery)
 }
 
+/// Deterministically derive the durable inbox `DeliveryRequest.request_id` for a preview
+/// interaction from `(session_id, instance_id, scope_id, request_id)` (where `scope_id` is
+/// `block_id` when present, falling back to `topic_id`).
+pub fn derive_preview_interaction_request_id(
+    session_id: uuid::Uuid,
+    instance_id: uuid::Uuid,
+    scope_id: &str,
+    request_id: uuid::Uuid,
+) -> uuid::Uuid {
+    let mut id_hasher = blake3::Hasher::new();
+    id_hasher.update(b"atman:preview-interact:v1:");
+    id_hasher.update(session_id.as_bytes());
+    id_hasher.update(instance_id.as_bytes());
+    id_hasher.update(scope_id.as_bytes());
+    id_hasher.update(request_id.as_bytes());
+    let mut derived_bytes = [0u8; 16];
+    derived_bytes.copy_from_slice(&id_hasher.finalize().as_bytes()[..16]);
+    derived_bytes[6] = (derived_bytes[6] & 0x0f) | 0x50;
+    derived_bytes[8] = (derived_bytes[8] & 0x3f) | 0x80;
+    uuid::Uuid::from_bytes(derived_bytes)
+}
+
+/// Build the canonical JSON content object persisted inside
+/// `InboxPayload::Internal { kind: "preview_interaction", content }`.
+pub fn build_preview_interaction_content(
+    project_id: Option<&str>,
+    topic_id: &str,
+    topic_title: &str,
+    block_id: Option<&str>,
+    request_id: uuid::Uuid,
+    action: &str,
+    payload: Value,
+) -> Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("kind".into(), Value::String("preview_interaction".into()));
+    obj.insert("request_id".into(), Value::String(request_id.to_string()));
+    if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
+        obj.insert("project_id".into(), Value::String(pid.to_owned()));
+    }
+    obj.insert("topic_id".into(), Value::String(topic_id.to_owned()));
+    obj.insert("topic_title".into(), Value::String(topic_title.to_owned()));
+    if let Some(bid) = block_id.map(str::trim).filter(|s| !s.is_empty()) {
+        obj.insert("block_id".into(), Value::String(bid.to_owned()));
+    }
+    obj.insert("action".into(), Value::String(action.trim().to_owned()));
+    obj.insert("payload".into(), payload);
+    Value::Object(obj)
+}
+
+/// Format a native (`kind == "preview_interaction"`) or legacy (`type == "preview_interaction"`)
+/// preview interaction JSON object into a concise single-line queue/history summary.
+pub fn format_preview_interaction_summary(value: &Value) -> Option<String> {
+    let obj = value.as_object()?;
+    let is_native = obj.get("kind").and_then(Value::as_str) == Some("preview_interaction");
+    let is_legacy = obj.get("type").and_then(Value::as_str) == Some("preview_interaction");
+    if !is_native && !is_legacy {
+        return None;
+    }
+    let action = obj
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("interact");
+    let non_empty_str = |key: &str| {
+        obj.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let topic = non_empty_str("topic_title")
+        .or_else(|| non_empty_str("title"))
+        .or_else(|| non_empty_str("topic_id"));
+    let mut summary = match topic {
+        Some(topic) => format!("{action} · {topic}"),
+        None => action.to_owned(),
+    };
+    if let Some(payload) = obj.get("payload").and_then(Value::as_object)
+        && !payload.is_empty()
+    {
+        let mut parts = Vec::with_capacity(payload.len());
+        for (key, val) in payload {
+            let formatted = format_compact_payload_value(val);
+            parts.push(format!("{key}={formatted}"));
+        }
+        if !parts.is_empty() {
+            summary.push_str(" · ");
+            summary.push_str(&parts.join(", "));
+        }
+    }
+    Some(summary)
+}
+
+/// Format a legacy TUI JSON preview interaction string (with optional `!nudge ` prefix)
+/// into the same concise summary used for native `preview_interaction` payloads.
+pub fn format_preview_interaction_summary_str(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    let json_part = trimmed.strip_prefix("!nudge ").unwrap_or(trimmed).trim();
+    if !json_part.starts_with('{') || !json_part.contains("\"preview_interaction\"") {
+        return None;
+    }
+    let parsed: Value = serde_json::from_str(json_part).ok()?;
+    format_preview_interaction_summary(&parsed)
+}
+
+fn format_compact_payload_value(val: &Value) -> String {
+    match val {
+        Value::Null => "null".into(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => {
+            let single: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+            let mut chars = single.chars();
+            let head: String = chars.by_ref().take(32).collect();
+            if chars.next().is_some() {
+                format!("{head}…")
+            } else {
+                head
+            }
+        }
+        Value::Array(arr) => arr
+            .iter()
+            .map(format_compact_payload_value)
+            .collect::<Vec<_>>()
+            .join(","),
+        Value::Object(_) => "{…}".into(),
+    }
+}
+
 #[cfg(test)]
 mod interaction_tests {
     use super::*;
@@ -1351,6 +1500,114 @@ mod interaction_tests {
                 &serde_json::json!([{"kind": "progress", "label": "bad", "value": -1, "max": 10}])
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn progress_widget_accepts_title_as_label_alias() {
+        let widgets = parse_preview_widgets(&serde_json::json!([
+            { "kind": "progress", "title": "Build Pipeline", "value": 40, "max": 100, "tone": "accent" }
+        ]))
+        .unwrap();
+        assert_eq!(widgets.len(), 1);
+        match &widgets[0] {
+            PreviewWidgetSpec::Progress {
+                label, value, max, ..
+            } => {
+                assert_eq!(label, "Build Pipeline");
+                assert_eq!(*value, 40.0);
+                assert_eq!(*max, 100.0);
+            }
+            other => panic!("expected Progress, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn progress_widget_accepts_both_label_and_title_without_duplicate_field_error() {
+        let widgets = parse_preview_widgets(&serde_json::json!([
+            { "kind": "progress", "title": "Build", "label": "Compile", "value": 40 },
+            { "kind": "progress", "title": "Fallback Title", "label": "   ", "value": 50 },
+            { "kind": "progress", "title": "Null Fallback", "label": null, "value": 60 }
+        ]))
+        .unwrap();
+        assert_eq!(widgets.len(), 3);
+        match &widgets[0] {
+            PreviewWidgetSpec::Progress { label, value, .. } => {
+                assert_eq!(label, "Compile");
+                assert_eq!(*value, 40.0);
+            }
+            other => panic!("expected Progress, got {other:?}"),
+        }
+        match &widgets[1] {
+            PreviewWidgetSpec::Progress { label, .. } => assert_eq!(label, "Fallback Title"),
+            other => panic!("expected Progress, got {other:?}"),
+        }
+        match &widgets[2] {
+            PreviewWidgetSpec::Progress { label, .. } => assert_eq!(label, "Null Fallback"),
+            other => panic!("expected Progress, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn preview_interaction_helpers_derive_deterministic_id_and_canonical_content() {
+        let sid = uuid::Uuid::now_v7();
+        let iid = uuid::Uuid::now_v7();
+        let req = uuid::Uuid::now_v7();
+        let d1 = derive_preview_interaction_request_id(sid, iid, "blk_1", req);
+        let d2 = derive_preview_interaction_request_id(sid, iid, "blk_1", req);
+        let d3 = derive_preview_interaction_request_id(sid, iid, "blk_2", req);
+        assert_eq!(d1, d2);
+        assert_ne!(d1, d3);
+        assert_eq!(d1.get_version_num(), 5);
+
+        let content = build_preview_interaction_content(
+            Some("proj_1"),
+            "tuner",
+            "Threshold Tuner",
+            Some("blk_1"),
+            req,
+            " tune_threshold ",
+            serde_json::json!({ "threshold": 0.75 }),
+        );
+        assert_eq!(content["kind"], "preview_interaction");
+        assert_eq!(content["request_id"], req.to_string());
+        assert_eq!(content["project_id"], "proj_1");
+        assert_eq!(content["topic_id"], "tuner");
+        assert_eq!(content["topic_title"], "Threshold Tuner");
+        assert_eq!(content["block_id"], "blk_1");
+        assert_eq!(content["action"], "tune_threshold");
+        assert_eq!(content["payload"]["threshold"], 0.75);
+        assert_eq!(
+            format_preview_interaction_summary(&content).as_deref(),
+            Some("tune_threshold · Threshold Tuner · threshold=0.75")
+        );
+
+        let no_ids = build_preview_interaction_content(
+            None,
+            "demo",
+            "Demo",
+            None,
+            req,
+            "ping",
+            serde_json::json!({}),
+        );
+        assert!(no_ids.get("project_id").is_none());
+        assert!(no_ids.get("block_id").is_none());
+        assert_eq!(
+            format_preview_interaction_summary(&no_ids).as_deref(),
+            Some("ping · Demo")
+        );
+
+        let blank_title = serde_json::json!({
+            "kind": "preview_interaction",
+            "topic_title": "   ",
+            "topic_id": "tuner",
+            "action": "apply",
+            "payload": {}
+        });
+        assert_eq!(
+            format_preview_interaction_summary(&blank_title).as_deref(),
+            Some("apply · tuner")
         );
     }
 }

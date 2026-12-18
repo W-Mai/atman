@@ -155,32 +155,40 @@ fn history_row(item: &InboxHistoryItem) -> InboxHistoryRow {
             entry.intent.queued_at,
         ),
     };
-    let (kind, text) = match &request.payload {
-        InboxPayload::UserSubmission { content, .. } => ("User input", content.text.as_str()),
+    let (kind, text): (&str, std::borrow::Cow<'_, str>) = match &request.payload {
+        InboxPayload::UserSubmission { content, .. } => ("User input", content.text.as_str().into()),
         InboxPayload::Command { user, .. } => (
             "Command",
-            user.as_ref().map_or("", |user| user.text.as_str()),
+            user.as_ref().map_or("", |user| user.text.as_str()).into(),
         ),
         InboxPayload::Invocation { user, .. } => (
             "Invocation",
-            user.as_ref().map_or("", |user| user.text.as_str()),
+            user.as_ref().map_or("", |user| user.text.as_str()).into(),
         ),
-        InboxPayload::Interjection { text } => ("Interjection", text.as_str()),
-        InboxPayload::Redirect { target, .. } => ("Redirect", target.as_str()),
-        InboxPayload::GoalContinuation { text, .. } => ("Goal continuation", text.as_str()),
-        InboxPayload::GoalResume { objective, .. } => ("Goal resume", objective.as_str()),
-        InboxPayload::FormReply { .. } => ("Form reply", ""),
-        InboxPayload::FlowEvent { .. } => ("Flow event", ""),
-        InboxPayload::Watcher { .. } => ("Watcher", ""),
-        InboxPayload::ProcessEvent { .. } => ("Process event", ""),
-        InboxPayload::Timer { .. } => ("Timer", ""),
+        InboxPayload::Interjection { text } => ("Interjection", text.as_str().into()),
+        InboxPayload::Redirect { target, .. } => ("Redirect", target.as_str().into()),
+        InboxPayload::GoalContinuation { text, .. } => ("Goal continuation", text.as_str().into()),
+        InboxPayload::GoalResume { objective, .. } => ("Goal resume", objective.as_str().into()),
+        InboxPayload::FormReply { .. } => ("Form reply", "".into()),
+        InboxPayload::FlowEvent { .. } => ("Flow event", "".into()),
+        InboxPayload::Watcher { .. } => ("Watcher", "".into()),
+        InboxPayload::ProcessEvent { .. } => ("Process event", "".into()),
+        InboxPayload::Timer { .. } => ("Timer", "".into()),
         InboxPayload::Internal { kind, content } if kind == "preview_interaction" => (
             "Preview interaction",
-            content.get("action").and_then(|v| v.as_str()).unwrap_or(""),
+            atman_runtime::preview_store::format_preview_interaction_summary(content)
+                .unwrap_or_else(|| {
+                    content
+                        .get("action")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_owned()
+                })
+                .into(),
         ),
-        InboxPayload::Internal { .. } => ("Internal", ""),
+        InboxPayload::Internal { .. } => ("Internal", "".into()),
     };
-    let end = super::floor_char_boundary(text, 2048);
+    let end = super::floor_char_boundary(&text, 2048);
     InboxHistoryRow {
         id,
         kind: kind.into(),

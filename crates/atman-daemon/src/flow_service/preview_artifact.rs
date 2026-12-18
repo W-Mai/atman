@@ -8,7 +8,8 @@ use atman_runtime::{
     flow_store::inbox::{DeliveryMode, DeliveryRequest, InboxPayload, SenderIdentity},
     preview_store::{
         PreviewBlockRecord, PreviewInteractionDelivery, PreviewStore, PreviewStoreError,
-        PreviewStoreErrorKind, check_preview_rate_limit, extract_block_controls,
+        PreviewStoreErrorKind, build_preview_interaction_content, check_preview_rate_limit,
+        derive_preview_interaction_request_id, extract_block_controls,
         issue_preview_interaction_token, valid_id, validate_preview_interaction,
         verify_preview_interaction_token,
     },
@@ -224,17 +225,12 @@ pub(super) async fn interact_block(
         .await
         .map_err(|e| JsonRpcError::application(e.to_string()))?;
 
-    let mut id_hasher = blake3::Hasher::new();
-    id_hasher.update(b"atman:preview-interact:v1:");
-    id_hasher.update(flow.session_id.0.as_bytes());
-    id_hasher.update(flow.instance_id.0.0.as_bytes());
-    id_hasher.update(request.block_id.as_bytes());
-    id_hasher.update(request.request_id.as_bytes());
-    let mut derived_bytes = [0u8; 16];
-    derived_bytes.copy_from_slice(&id_hasher.finalize().as_bytes()[..16]);
-    derived_bytes[6] = (derived_bytes[6] & 0x0f) | 0x50;
-    derived_bytes[8] = (derived_bytes[8] & 0x3f) | 0x80;
-    let delivery_request_id = uuid::Uuid::from_bytes(derived_bytes);
+    let delivery_request_id = derive_preview_interaction_request_id(
+        flow.session_id.0,
+        flow.instance_id.0.0,
+        &request.block_id,
+        request.request_id,
+    );
 
     let delivery = DeliveryRequest {
         expected_head: None,
@@ -247,15 +243,15 @@ pub(super) async fn interact_block(
         scope: None,
         payload: InboxPayload::Internal {
             kind: "preview_interaction".into(),
-            content: serde_json::json!({
-                "kind": "preview_interaction",
-                "project_id": request.project_id,
-                "topic_id": request.topic_id,
-                "topic_title": topic.title,
-                "block_id": request.block_id,
-                "action": request.action.trim(),
-                "payload": request.payload,
-            }),
+            content: build_preview_interaction_content(
+                Some(&request.project_id),
+                &request.topic_id,
+                &topic.title,
+                Some(&request.block_id),
+                request.request_id,
+                &request.action,
+                request.payload,
+            ),
         },
     };
 
@@ -737,6 +733,31 @@ mod tests {
         assert_eq!(receipt.delivery, "at_boundary");
         assert_eq!(receipt.request_id, req_id);
 
+        // Verify catalog::input_status reconciles the derived preview_interaction request_id
+        // persisted under SenderIdentity::Host(host.generation()) for unknown-outcome recovery.
+        let derived_request_id = derive_preview_interaction_request_id(
+            flow.session_id.0,
+            flow.instance_id,
+            &block.id,
+            req_id,
+        );
+        let status_raw = super::super::catalog::input_status(
+            &state,
+            atman_proto::flows::InputStatusRequest {
+                flow: flow.clone(),
+                request_id: derived_request_id,
+            },
+        )
+        .await
+        .expect("input_status should succeed for derived preview interaction request_id");
+        let status: atman_proto::responses::InputStatusResponse =
+            serde_json::from_value(status_raw).unwrap();
+        assert_eq!(status.request_id, derived_request_id);
+        let observation = status
+            .observation
+            .expect("input_status must observe the accepted preview_interaction");
+        assert_eq!(observation.message_id, receipt.message_id);
+
         // Verify durable inbox sender is Host (untrusted data), never User.
         let _ = crate::flow_service::shutdown(&state).await;
         let inspection =
@@ -762,6 +783,23 @@ mod tests {
                         } = &envelope.request.payload
                         {
                             assert_eq!(kind, "preview_interaction");
+                            assert_eq!(
+                                envelope.request.request_id,
+                                derive_preview_interaction_request_id(
+                                    flow.session_id.0,
+                                    flow.instance_id,
+                                    &block.id,
+                                    req_id,
+                                )
+                            );
+                            assert_eq!(
+                                content.get("request_id").and_then(Value::as_str),
+                                Some(req_id.to_string().as_str())
+                            );
+                            assert_eq!(
+                                content.get("topic_title").and_then(Value::as_str),
+                                Some("Threshold Tuner")
+                            );
                             let content_str = content.to_string();
                             assert!(content_str.contains("\"tune_threshold\""));
                             assert!(content_str.contains("0.75"));

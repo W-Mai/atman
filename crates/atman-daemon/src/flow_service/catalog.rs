@@ -48,21 +48,27 @@ pub(crate) async fn input_status_for(
     request: atman_proto::flows::InputStatusRequest,
     operator: LocalOperator,
 ) -> Result<serde_json::Value> {
+    let service = state.session_service.get();
     let catalog = SessionCatalog::new(
-        state
-            .session_service
-            .get()
-            .map(|service| service.host.clone()),
+        service.map(|service| service.host.clone()),
         Some(state.data_dir().to_path_buf()),
     );
-    let observation = catalog
-        .observe_operator_input(
-            &super::core_address(request.flow.clone()),
-            operator,
-            request.request_id,
-            |_| Ok(()),
-        )
+    let flow = super::core_address(request.flow.clone());
+    let mut observation = catalog
+        .observe_operator_input(&flow, operator, request.request_id, |_| Ok(()))
         .await?;
+    if observation.is_none()
+        && let Some(service) = service
+    {
+        observation = catalog
+            .observe_input_request(
+                &flow,
+                atman_runtime::flow_store::inbox::SenderIdentity::Host(service.host.generation()),
+                request.request_id,
+                |_| Ok(()),
+            )
+            .await?;
+    }
     Ok(serde_json::to_value(
         atman_proto::responses::InputStatusResponse {
             flow: request.flow,
